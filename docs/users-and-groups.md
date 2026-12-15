@@ -1,0 +1,77 @@
+---
+title: Users and groups
+description: Declare staff accounts and POSIX groups, give users a first password, and know what the reconciler changes and what it leaves alone.
+order: 2
+tags: [users, groups, reconciler, posix]
+updated: 2026-12-15
+---
+
+Users and groups are declared in `services.samba-nix.server.users` and `.groups`. After the DC starts, `samba-nix-reconcile` makes the directory match: it creates what is missing and corrects the attributes that differ. It runs at boot and whenever a rebuild changes the declared accounts.
+
+```nix
+services.samba-nix.server = {
+  groups = {
+    staff.gidNumber = 10000;
+    admins = {
+      gidNumber = 10001;
+      description = "Server administrators";
+    };
+  };
+  users = {
+    alice = {
+      displayName = "Alice Example";
+      mail = "alice@example.com";
+      uidNumber = 10001;
+      gidNumber = 10000;
+      groups = [ "staff" "admins" ];
+    };
+    bob = {
+      mail = "bob@example.com";
+      uidNumber = 10002;
+      gidNumber = 10000;
+      groups = [ "staff" ];
+      disabled = true;
+    };
+  };
+};
+```
+
+## Rules
+
+Evaluation fails, before anything reaches the DC, unless:
+
+- every user and group name is a POSIX login: lower case, a letter first, at most 20 of `a-z`, `0-9`, `.`, `_` and `-`, not ending in `.`;
+- no name is both a user and a group;
+- every `uidNumber` and `gidNumber` is at least 10000, user `uidNumber`s are unique and group `gidNumber`s are unique;
+- every group a user lists, and every member a group lists, is declared. Membership can be written on either side; the reconciler takes the union.
+
+`mail`, `uidNumber` and `gidNumber` are required. `displayName` defaults to the login, `loginShell` to `/bin/bash` and `unixHome` to `/home/<login>`. See [Options](options.md#users) for every field.
+
+Users are created in `domain.usersOu` (by default `OU=Staff` under the base DN), and groups in `CN=Users` as global security groups.
+
+## What the reconciler changes
+
+- It creates missing users and groups, and the users' OU.
+- It sets the attributes that differ: `displayName`, `mail`, `uidNumber`, `gidNumber`, `loginShell`, `unixHomeDirectory`, `gecos` and the disabled flag on users, and `description` and `gidNumber` on groups.
+- It adds missing group members, and keeps each group's `memberUid` equal to the logins of its members.
+
+It **never deletes or removes**. A user taken out of the configuration stays in the directory, and so does a member taken out of a group. To lock someone out, set `disabled = true`; remove the account or membership by hand with `samba-tool` if you need it gone.
+
+To see what it would do without writing anything, set `reconcile.dryRun = true`. The unit then logs the pending changes and exits 2, which systemd counts as success. Run it again by hand at any time:
+
+```sh
+sudo systemctl start samba-nix-reconcile
+journalctl -u samba-nix-reconcile
+```
+
+Each change is one JSON line with `action`, `kind`, `name`, `dn`, `attribute`, `old`, `new` and `applied`.
+
+## First passwords
+
+A new user is created with a random password that is never stored or logged, so nobody can sign in as them until a password is set. The intended flow is a self-service reset by email through Authelia, using the [reset right](operations.md#the-reset-right); the Authelia integration is not built yet. Until it is, set a first password on the DC:
+
+```sh
+sudo samba-tool user setpassword alice --must-change-at-next-login
+```
+
+Setting a password re-enables a disabled account. The reconciler disables it again on its next run.
