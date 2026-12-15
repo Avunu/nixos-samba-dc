@@ -1,0 +1,177 @@
+{
+  description = "Samba Active Directory domain controller on NixOS: the Samba build, the NixOS modules and the reconciler";
+
+  inputs = {
+    # The dev shell (modules/devenv.nix), built as frappe-nix builds its own.
+    devenv.url = "github:cachix/devenv";
+    # Shared building blocks and the repository checks (lib.checks). Its own
+    # inputs are nixpkgs and flake-parts, both followed, so it adds one node
+    # to the lock.
+    devops-nix = {
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.nixpkgs.follows = "nixpkgs";
+      url = "github:Avunu/devops-nix/release";
+    };
+    flake-parts.url = "github:hercules-ci/flake-parts";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  };
+
+  nixConfig = {
+    extra-substituters = [
+      "https://devenv.cachix.org"
+    ];
+    extra-trusted-public-keys = [
+      "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw="
+    ];
+  };
+
+  outputs =
+    { self, nixpkgs, ... }@inputs:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f (import nixpkgs { inherit system; }));
+
+      base = inputs.devops-nix.lib;
+
+      # Checks named samba-nix-<x>-check (VM tests: vm-test-run-samba-nix-<x>).
+      checksFor =
+        pkgs:
+        base.checks.mk {
+          inherit pkgs;
+          product = "samba-nix";
+        };
+
+      # lib/samba.nix: the Samba 4.25.3 domain controller build.
+      samba = pkgs: import ./lib/samba.nix { inherit pkgs; };
+      # lib/reconciler.nix: the reconciler, built against the Samba above.
+      reconciler =
+        pkgs:
+        import ./lib/reconciler.nix {
+          inherit pkgs;
+          samba = samba pkgs;
+        };
+    in
+    {
+      checks = forAllSystems (
+        pkgs:
+        let
+          inherit (pkgs) lib;
+          checks = checksFor pkgs;
+        in
+        {
+          nix-lint = base.checks.nixLint {
+            inherit pkgs;
+            # Working notes, which are kept out of the repository and are not Nix.
+            ignore = [ ".scratch" ];
+            product = "samba-nix";
+            src = self;
+          };
+          option-order = import ./tests/option-order.nix { inherit pkgs checks; };
+          reconciler-unit = import ./tests/reconciler-unit.nix { inherit pkgs checks; };
+          shared-config = base.checks.sharedConfig {
+            inherit pkgs;
+            product = "samba-nix";
+            src = self;
+          };
+          # actionlint (with shellcheck over each run:) and zizmor, offline,
+          # with .github/zizmor.yml.
+          workflows =
+            checks.script "workflows"
+              {
+                tools = [
+                  pkgs.git
+                  pkgs.actionlint
+                  pkgs.shellcheck
+                  pkgs.zizmor
+                  pkgs.coreutils
+                ];
+              }
+              ''
+                export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+                mkdir repo
+                cp -r ${./.github} repo/.github
+                chmod -R u+w repo
+                cd repo
+                git init -q
+                actionlint
+                zizmor --offline --config .github/zizmor.yml .github/workflows
+              '';
+        }
+        # ci-pins, dependabot and check-names; env-vars does not apply, as
+        # samba-nix reads no SAMBA_NIX_* variables.
+        // removeAttrs (base.checks.conventions {
+          checks = self.checks.${pkgs.stdenv.hostPlatform.system};
+          # The pre-commit and GitHub Actions pull requests move only what this repository's
+          # CI and hooks run, so their commit prefix is chore(deps) (.github/dependabot.yml).
+          dependabot.development = [
+            { ecosystem = "pre-commit"; }
+            { ecosystem = "github-actions"; }
+          ];
+          inherit pkgs;
+          product = "samba-nix";
+          src = self;
+        }) [ "env-vars" ]
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # The NixOS evaluation the server module needs: it is Linux only, and a darwin
+          # evaluation of the NixOS options fails on packages that do not build there.
+          no-secrets = import ./tests/no-secrets.nix { inherit pkgs checks; };
+          # The VM test and the Samba interpreter need the Linux-only Samba build.
+          reconciler = import ./tests/reconciler.nix { inherit pkgs checks; };
+          # The Samba build's binaries, services, flags and Python names, without a VM. A nixpkgs
+          # bump that breaks the build fails here first (lock bumps merge only on green).
+          samba-build = import ./tests/samba-build.nix { inherit pkgs checks; };
+          # gitleaks over the tree, with .gitleaks.toml (its allowlist, and the paths it skips).
+          # The prek hook scans only what is staged, so this is what scans the whole tree.
+          secret-scan = checks.script "secret-scan" {
+            src = self;
+            tools = [ pkgs.gitleaks ];
+          } "gitleaks dir --no-banner --redact --config .gitleaks.toml .";
+          server-vm = import ./tests/server-vm.nix { inherit pkgs checks; };
+          # Samba's Python bindings come from the Samba build, which is Linux only.
+          ty = import ./tests/ty.nix { inherit pkgs checks; };
+        }
+      );
+
+      devShells = forAllSystems (pkgs: {
+        default = inputs.devenv.lib.mkShell {
+          inherit inputs pkgs;
+          modules = [ ./modules/devenv.nix ];
+        };
+      });
+
+      flakeModules.default = ./modules/flake-module.nix;
+
+      formatter = forAllSystems (
+        pkgs:
+        pkgs.writeShellScriptBin "samba-nix-fmt" ''
+          if [ "$#" -gt 0 ]; then exec ${pkgs.lib.getExe pkgs.nixfmt-rs} "$@"; fi
+          exec ${pkgs.findutils}/bin/find . \
+            \( -path ./.git -o -path ./.direnv -o -path ./.scratch \) -prune -o \
+            -name '*.nix' -type f -exec ${pkgs.lib.getExe pkgs.nixfmt-rs} {} +
+        ''
+      );
+
+      lib = {
+        inherit reconciler samba;
+      };
+
+      nixosModules = {
+        client = ./modules/client.nix;
+        default = ./modules/default.nix;
+        server = ./modules/server.nix;
+      };
+
+      packages = forAllSystems (
+        pkgs:
+        # The Samba build and the reconciler are Linux only.
+        nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          reconciler = reconciler pkgs;
+          samba = samba pkgs;
+        }
+      );
+    };
+}

@@ -1,0 +1,60 @@
+version: 2
+
+# Keeps this repository's dependencies up to date. The nix and pre-commit pull requests
+# auto-merge once the required checks ("lint", "flake", "pr-policy") go green, and every one
+# is kept up to date with main (see .github/workflows/auto-merge.yml, which calls the
+# reusable dependabot-auto-merge.yml and dependabot-update-branches.yml in Avunu/gitops).
+# The github-actions pull request is reviewed by a person: its pins run in CI, and the
+# reusable workflows they call hold the org App's key.
+#
+# The shape every devops-nix repository follows (devops-nix docs/conventions.md, Dependabot): a
+# seven-day cooldown and one group per ecosystem, so each ecosystem is one pull request.
+#
+# Commit prefixes (devops-nix docs/releases.md): `fix(deps)` for what this repository ships,
+# so a bump cuts a patch release; `chore(deps)` for what only this repository's CI or hooks
+# run, which releases nothing. The nix ecosystem takes `fix(deps)`: nixpkgs builds the Samba
+# package and the modules, so a bump changes what consumers get.
+#
+# There is no uv entry: the reconciler has no PyPI dependencies. Its Python comes from nixpkgs.
+updates:
+  # Nix flake inputs: nixpkgs, flake-parts, devenv and devops-nix. Dependabot reads flake.lock.
+  # Weekly, not daily: nixpkgs tracks nixos-unstable and moves constantly.
+  - package-ecosystem: nix
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "fix(deps)"
+    groups:
+      nix:
+        patterns: ["*"]
+
+  # The hook revs in .pre-commit-config.yaml.
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      pre-commit-hooks:
+        patterns: ["*"]
+
+  # GitHub Actions used by the workflows in .github/workflows, pinned by commit with the
+  # version in a trailing comment; Dependabot moves both. This repository has no composite
+  # actions of its own, so nothing here ships.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      github-actions:
+        patterns: ["*"]

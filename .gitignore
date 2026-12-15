@@ -1,0 +1,10 @@
+__pycache__/
+.devenv
+*.pyc
+env
+result
+result-*
+.direnv
+.ruff_cache
+# Working notes stay local; they are not part of the repository.
+.scratch/

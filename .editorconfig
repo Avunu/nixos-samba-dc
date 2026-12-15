@@ -1,0 +1,21 @@
+# Python follows Ruff's defaults (four spaces). The reconciler in py/samba_nix is a plain
+# src layout with no Frappe code in it. Nix, shell, YAML and the rest keep the two-space
+# style nixfmt and the devops-nix products use.
+root = true
+
+[*]
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+charset = utf-8
+
+[*.py]
+indent_style = space
+indent_size = 4
+
+[*.{nix,sh,yml,yaml,toml,json,md}]
+indent_style = space
+indent_size = 2
+
+[*.patch]
+trim_trailing_whitespace = false

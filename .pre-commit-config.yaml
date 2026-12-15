@@ -1,0 +1,49 @@
+# Git hooks, run by prek (https://prek.j178.dev, pre-commit's format in Rust) and by CI
+# (`prek run --all-files`, the `lint` job). Every hook is a pinned upstream repository, so
+# nothing here needs nix or the dev shell, and dependabot's `pre-commit` ecosystem moves the
+# revs (see .github/dependabot.yml).
+#
+#   prek install              # once per clone
+#   prek run --all-files      # what CI runs
+#
+# Not here, because no upstream hook runs them without nix or a Rust build:
+#   nixfmt, statix, deadnix   the `nix-lint` flake check
+#   ty                        the `ty` flake check (it needs the Samba interpreter)
+#
+# Patches carry trailing whitespace that is part of the hunk; locks are generated.
+exclude: (\.(patch|diff)$|(^|/)(uv|flake)\.lock$)
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: check-merge-conflict
+      - id: check-ast
+      - id: check-json
+      - id: check-toml
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: debug-statements
+
+  # ruff fixes the imports, then lints, then formats the result, with ruff.toml.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        name: ruff import sorter
+        args: [--select=I, --fix]
+      - id: ruff-check
+        name: ruff linter
+        args: [--fix]
+      - id: ruff-format
+        name: ruff formatter
+
+  # Secrets in what is staged. The upstream hook reads the index, so it covers each commit;
+  # in CI, where nothing is staged, it passes without reading the tree. The `secret-scan`
+  # flake check reads the whole tree (.gitleaks.toml holds its allowlist). GitHub's secret
+  # scanning and push protection (.github/repo-policy) cover what reaches the remote.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks

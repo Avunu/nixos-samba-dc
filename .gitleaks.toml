@@ -1,0 +1,25 @@
+# gitleaks' configuration, read by the `secret-scan` flake check (gitleaks dir over the tree) and
+# by the gitleaks prek hook, which finds this file in the working directory. The rules are
+# gitleaks' own; the entries below only make exceptions to them.
+title = "samba-nix"
+
+[extend]
+useDefault = true
+
+# Not this repository's source: local notes (.scratch, which .gitignore keeps
+# out of git), and the result links that nix build writes into the store.
+[[allowlists]]
+description = "Local notes and nix build results, which are not part of the repository"
+paths = [
+  '''^\.scratch(/|$)''',
+  '''^result(-[^/]+)?(/|$)''',
+]
+
+# Test fixture: a literal password for the control account in the server VM checks. The account
+# exists only inside the VM's throwaway domain, to show that an account with no grants can change
+# its own password with the old one. Not a credential for anything. Only this exact string is
+# exempt, wherever it appears: a path exemption for the whole file would let a real secret added
+# to checks.py pass the scan.
+[[allowlists]]
+description = "Test fixture: the no-grant control account's password in the server VM checks"
+regexes = ['''Svc-None-Test-Passphrase-2026''']

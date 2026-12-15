@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "samba-nix-reconcile"
+version = "0.0.0"
+description = "Makes a running Samba AD domain controller match the declared samba-nix directory."
+readme = "README.md"
+# Samba's own Python (3.14 in nixpkgs) runs this code. Nothing newer than 3.11 is used.
+requires-python = ">=3.11"
+# No PyPI dependencies. Samba's Python bindings, ldb and the libraries they need come from
+# the Samba build that the DC runs.
+dependencies = []
+
+[project.scripts]
+samba-nix-reconcile = "samba_nix.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+samba_nix = ["py.typed"]
