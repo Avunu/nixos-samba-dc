@@ -1,6 +1,8 @@
 name: release
 
-# This repository's releases, as frappe-nix and odoo-nix cut theirs, on GITHUB_TOKEN alone:
+# This repository's releases. release-please and the dispatches run on GITHUB_TOKEN; only the
+# move of `release` runs as the avunu-ci app, because the release ruleset lets that app, and
+# nothing else, move the branch.
 #
 #   release-please  opens or updates the release pull request on main, and on its merge tags
 #                   vX.Y.Z (version.txt, CHANGELOG.md, release-please-config.json). `fix:` is a
@@ -10,10 +12,10 @@ name: release
 #                   pr-policy.yml on the release pull request's branch, each only while its
 #                   check (`flake`, `pr-policy`) is absent on the head. Both are required on
 #                   main, so the release merges only once they have run on it.
-#   fast-forward    moves the `release` branch to the new tag, whatever its major: a PATCH with
-#                   force=false, so it only ever fast-forwards, or a POST when the branch does
-#                   not exist yet. It then fails unless the branch and the tag are the same
-#                   commit. Consumers track the `release` branch.
+#   fast-forward    moves the `release` branch to the new tag, whatever its major, as the avunu-ci
+#                   app: a PATCH with force=false, so it only ever fast-forwards, or a POST when
+#                   the branch does not exist yet. It then fails unless the branch and the tag
+#                   are the same commit. Consumers track the `release` branch.
 #
 # The daily cron catches merges that raise no push (an auto-merge enabled with GITHUB_TOKEN)
 # and retries a dispatch that failed. It never runs on a pull request, so every job takes the
@@ -74,8 +76,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          pr=$(gh pr list -R "$REPO" --state open --json headRefName,headRefOid \
-            -q '[.[] | select(.headRefName | startswith("release-please--branches--main"))][0] // empty | "\(.headRefName) \(.headRefOid)"')
+          pr=$(gh pr list -R "$REPO" --state open --json headRefName,headRefOid,isCrossRepository \
+            -q '[.[] | select(.isCrossRepository | not) | select(.headRefName | startswith("release-please--branches--main"))][0] // empty | "\(.headRefName) \(.headRefOid)"')
           if [ -z "$pr" ]; then
             echo "no open release PR"
             exit 0
@@ -98,12 +100,20 @@ jobs:
     if: needs.release-please.outputs.releases_created == 'true'
     runs-on: ${{ fromJSON('["self-hosted","nixos"]') }}
     timeout-minutes: 10
-    permissions:
-      contents: write # move release (the release-* ruleset keeps it fast-forward only)
+    permissions: {}
     steps:
+      - name: Mint the avunu-ci token, for this repository's contents only
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          # No owner or repositories input: the token covers this repository only.
+          app-id: ${{ vars.AVUNU_CI_APP_ID }}
+          private-key: ${{ secrets.AVUNU_CI_PRIVATE_KEY }}
+          permission-contents: write
+
       - name: Fast-forward release to the new tag, and check it
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ needs.release-please.outputs.sha }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
