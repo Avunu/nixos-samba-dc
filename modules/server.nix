@@ -556,6 +556,9 @@ in
           credentialFiles = cfg.tls.acme.credentialFiles;
           dnsProvider = "cloudflare";
           dnsResolver = cfg.tls.acme.dnsResolver;
+          # A P-384 leaf key. nixpkgs asks for P-256 unless told otherwise, and Let's Encrypt
+          # issues P-384 on request.
+          keyType = "ec384";
           postRun = "${tlsSync}/bin/samba-nix-tls-sync";
           profile = cfg.tls.acme.profile;
         }
