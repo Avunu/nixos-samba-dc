@@ -23,8 +23,9 @@ openssl req -newkey rsa:2048 -nodes -keyout int.key -out int.csr -subj "/CN=Test
 openssl x509 -req -in int.csr -CA root.pem -CAkey root.key -CAcreateserial -out int.pem \
   -days 30 -extfile ca.ext 2>/dev/null
 printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:dc1.ad.example.com,IP:198.51.100.10\n' > leaf.ext
+# The leaves are ECDSA P-384, the key type the module requests. The root and intermediate stay RSA.
 for version in v1 v2; do
-  openssl req -newkey rsa:2048 -nodes -keyout "$version.key" -out "$version.csr" \
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -keyout "$version.key" -out "$version.csr" \
     -subj "/CN=dc1.ad.example.com" 2>/dev/null
   openssl x509 -req -in "$version.csr" -CA int.pem -CAkey int.key -CAcreateserial \
     -out "$version.pem" -days 30 -extfile leaf.ext 2>/dev/null

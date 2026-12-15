@@ -219,6 +219,13 @@ def served_verify():
     )[1]
 
 
+def served_leaf_curve():
+    return sh(
+        f"echo | openssl s_client -connect {DC}:636 2>/dev/null "
+        "| openssl x509 -noout -text 2>/dev/null | grep -m1 'ASN1 OID'"
+    )[1]
+
+
 def listeners():
     _, out = sh("ss -H -tuln")
     rows = []
@@ -540,6 +547,11 @@ def t_tls_reload():
         and "0 (ok)" in served_verify(),
         f"{base} chain={served_chain_len()} verify={served_verify()}",
     )
+    record(
+        "served leaf is an ECDSA P-384 key (the module's acme keyType)",
+        "secp384r1" in served_leaf_curve(),
+        served_leaf_curve(),
+    )
 
     pid = main_pid()
     sh(
@@ -618,7 +630,7 @@ def t_key_mismatch_at_start():
     sh("systemctl stop samba-dc")
     sh(f"install -m 0600 -o root -g root {TLS}/key.pem {TEST}/key.good.pem")
     sh(
-        f"openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out {TEST}/key.other.pem"
+        f"openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out {TEST}/key.other.pem"
     )
     sh(f"install -m 0600 -o root -g root {TEST}/key.other.pem {TLS}/key.pem")
     sh("systemctl reset-failed samba-dc; systemctl start samba-dc")
