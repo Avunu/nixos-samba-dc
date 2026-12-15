@@ -1,0 +1,104 @@
+---
+title: Getting started
+description: Add samba-nix to a NixOS host, give it an address, secrets and a certificate, and bring up a domain controller.
+order: 1
+tags: [quick-start, nixos, tls, secrets]
+updated: 2026-12-15
+---
+
+This page takes a NixOS host to a running domain controller. It assumes a Linux host with flakes enabled. The examples use the realm `AD.EXAMPLE.COM`, the NetBIOS name `EXAMPLE` and the DC name `dc1.ad.example.com`: replace them with your own.
+
+> [!WARNING]
+> The realm and the NetBIOS name are fixed when the domain is first provisioned. Changing either later makes provisioning fail, so choose them before the first start.
+
+## 1. Add the flake
+
+```nix
+inputs.samba-nix.url = "github:Avunu/samba-nix";
+```
+
+Once samba-nix has a release, follow `github:Avunu/samba-nix/release` instead: that branch moves only when a release is tagged.
+
+The module builds Samba from the host's own nixpkgs, overridden to Samba 4.25.3 with the DC features. samba-nix's CI builds and tests it against `nixos-unstable`.
+
+## 2. Give the host its address
+
+Samba binds to `hostIp` and nothing else, and the module does not create that address. Put it on an interface first, for example:
+
+```nix
+networking.interfaces.eth0.ipv4.addresses = [
+  { address = "192.0.2.10"; prefixLength = 24; }
+];
+```
+
+The module opens no firewall ports. Open the ones your clients use (DNS, Kerberos, LDAP, LDAPS, SMB and the RPC range) as Samba's [port usage](https://wiki.samba.org/index.php/Samba_AD_DC_Port_Usage) page lists them.
+
+## 3. Write the admin password
+
+The domain's `Administrator` password is read from a file when the domain is provisioned, and never from the Nix store or a command line. Use any root-only file outside the store, such as an [agenix](https://github.com/ryantm/agenix) or sops-nix secret. The module refuses a path under `/nix/store`.
+
+## 4. Provide a certificate
+
+The DC will not start without `cert.pem` (the full chain), `key.pem` (mode `0600`, owned by root) and `ca.pem` in `<stateDir>/private/tls/`, and it checks that the key matches the certificate. Choose one:
+
+- **Let's Encrypt over Cloudflare DNS-01.** samba-nix requests the certificate before the DC's first start, and on renewal copies the files in and reloads them into the running DC without a restart. The name is published in Certificate Transparency logs.
+
+  ```nix
+  services.samba-nix.server.tls.acme = {
+    enable = true;
+    acceptTerms = true; # the Let's Encrypt subscriber agreement
+    domain = "dc1.ad.example.com";
+    credentialFiles = {
+      CF_DNS_API_TOKEN_FILE = config.age.secrets.cloudflare-dns-token.path;
+      CF_ZONE_API_TOKEN_FILE = config.age.secrets.cloudflare-zone-token.path;
+    };
+  };
+  ```
+
+- **Your own files.** Leave `tls.acme.enable` off and put the three files in `<stateDir>/private/tls/` (by default `/var/lib/samba/private/tls/`) yourself, before the DC starts.
+
+## 5. Declare the domain
+
+```nix
+{ config, inputs, ... }:
+{
+  imports = [ inputs.samba-nix.nixosModules.server ];
+
+  services.samba-nix.server = {
+    enable = true;
+    domain = {
+      realm = "AD.EXAMPLE.COM";
+      netbiosName = "EXAMPLE";
+    };
+    hostIp = "192.0.2.10";
+    adminPasswordFile = config.age.secrets.samba-admin.path;
+
+    groups.staff.gidNumber = 10000;
+    users.alice = {
+      mail = "alice@example.com";
+      uidNumber = 10001;
+      gidNumber = 10000;
+      groups = [ "staff" ];
+    };
+  };
+}
+```
+
+The DC is named `dc1` by default (`hostName`), so its DNS name is `dc1.ad.example.com`. Users are created in `OU=Staff,DC=ad,DC=example,DC=com` by default (`domain.usersOu`). See [Users and groups](users-and-groups.md) for the account options, and [Options](options.md) for the rest.
+
+## 6. Rebuild and check
+
+```sh
+sudo nixos-rebuild switch
+systemctl status samba-dc samba-nix-configure samba-nix-reconcile
+journalctl -u samba-nix-provision -u samba-nix-reconcile
+```
+
+The reconciler logs one JSON line per change it made. Then, from the DC:
+
+```sh
+sudo samba-tool domain info 192.0.2.10
+sudo samba-tool user list
+```
+
+New users have a random password that nobody knows. Give alice a first password as [Users and groups](users-and-groups.md#first-passwords) describes.

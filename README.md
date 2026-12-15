@@ -1,36 +1,68 @@
 # samba-nix
 
-A Samba Active Directory domain controller, declared as NixOS modules. It is built on the
-devops-nix framework. The directory holds one copy of the realm, and nothing in it names a
-node: the host that runs it supplies the address, the state and the certificate.
+A Samba Active Directory domain controller, declared as NixOS modules: the domain, its TLS certificate, its password policy and its staff accounts and groups all live in your NixOS configuration. Built on [devops-nix](https://github.com/Avunu/devops-nix).
 
-The examples use `example.com`: the realm `AD.EXAMPLE.COM`, the NetBIOS name `EXAMPLE`, and the
-hostnames under `ad.example.com`. Replace them with your own.
+**Documentation:** [docs.avunu.net/samba-nix/](https://docs.avunu.net/samba-nix/). The same pages are in [`docs/`](docs/README.md), so they also read on GitHub.
 
-## Status
+> [!IMPORTANT]
+> samba-nix has no release yet. The domain controller (`nixosModules.server`) works and is tested in NixOS VMs. The client module and sign-in through Authelia are stubs: enabling either fails evaluation.
 
-- `nixosModules.server` (the domain controller, the TLS sync, the password policy, the reset
-  right and the reconciler service): implemented.
-- `nixosModules.client`: a stub. Enabling it fails evaluation.
-- Authelia (`services.samba-nix.server.authelia`): a stub. Enabling it fails evaluation.
-- The reconciler (`samba-nix-reconcile`): core implemented.
+## What it provides
 
-## Layout
+-   **A domain controller**, `nixosModules.server`: Samba 4.25.3 with its internal DNS, provisioned once and bound to one address. Nothing in it names a node, so the state can move with its dataset.
+-   **Declared users and groups**: a reconciler that creates and updates POSIX accounts and groups to match the configuration, and never deletes.
+-   **TLS**: Let's Encrypt over Cloudflare DNS-01, reloaded into the running DC on renewal, or certificate files you supply. The DC refuses to start on a missing or mismatched key.
+-   **Policy as code**: the password and lockout policy, the staff OU, and a narrowly scoped password-reset right for a sign-in service, applied on every start.
 
-- `lib/`: Nix building blocks, including the Samba 4.25.3 build (`lib/samba.nix`).
-- `modules/`: `server.nix`, `client.nix` and `devenv.nix` (the development shell).
-- `py/samba_nix/`: the reconciler, a Python package with a plain src layout.
-- `tests/`: one flat directory. Each file is one flake check, wired as
-  `import ./tests/<x>.nix { inherit pkgs checks; }`. `tests/fixtures/` holds test data.
-- `.github/`: CI, dependency updates, releases, and the repository settings as data
-  (`.github/repo-policy/`).
+## Quick start
 
-## Checks
+```nix
+# flake inputs
+samba-nix.url = "github:Avunu/samba-nix";
 
-`nix flake check` runs the Nix lint (nixfmt-rs, statix, deadnix), the workflow lint (actionlint
-and zizmor), the `ty` type check, the Python tests, and the NixOS VM tests on Linux.
-`prek run --all-files` runs the pre-commit hooks, which need no nix.
+# the DC host's configuration; secrets are files outside the Nix store
+imports = [ inputs.samba-nix.nixosModules.server ];
+services.samba-nix.server = {
+  enable = true;
+  domain = {
+    realm = "AD.EXAMPLE.COM";
+    netbiosName = "EXAMPLE";
+  };
+  hostIp = "192.0.2.10"; # an address the host already has
+  adminPasswordFile = config.age.secrets.samba-admin.path;
+  users.alice = {
+    mail = "alice@example.com";
+    uidNumber = 10001;
+    gidNumber = 10000;
+    groups = [ "staff" ];
+  };
+  groups.staff.gidNumber = 10000;
+};
+```
 
-## Licence
+The DC also needs a certificate before it starts. See [Getting started](docs/getting-started.md).
 
-MIT. See `LICENSE`.
+## Where to read more
+
+| I want to… | Read |
+| --- | --- |
+| set up a domain controller | [Getting started](docs/getting-started.md) |
+| add, change or disable accounts | [Users and groups](docs/users-and-groups.md) |
+| renew certificates, tune the policy or move the state | [Operations](docs/operations.md) |
+| look up an option | [Options](docs/options.md) |
+| work on samba-nix itself | [Repository layout](docs/layout.md) |
+
+## Development
+
+```sh
+direnv allow              # or: nix develop --no-pure-eval
+nix fmt                   # format the Nix files
+nix flake check           # the flake checks CI runs, VM tests included
+prek run --all-files      # the hooks CI's lint job runs
+```
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/), as `committed.toml` defines them. See [Repository layout](docs/layout.md) for where things live and what CI runs.
+
+## License
+
+MIT, Copyright (c) 2026 Avunu LLC. See [LICENSE](LICENSE). Samba itself is licensed under the GPL-3.0.
