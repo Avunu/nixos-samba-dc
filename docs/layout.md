@@ -1,6 +1,6 @@
 ---
 title: Repository layout
-description: Where each part of samba-nix lives, what the flake exports, and what CI checks.
+description: Where each part of nixos-samba-dc lives, what the flake exports, and what CI checks.
 order: 5
 tags: [reference, contributing]
 updated: 2026-12-15
@@ -12,11 +12,11 @@ updated: 2026-12-15
 | --- | --- |
 | `flake.nix` | The inputs and every output. |
 | `lib/samba.nix` | The Samba 4.25.3 DC build, with its version and source hash pinned here rather than in the lock. |
-| `lib/reconciler.nix` | `samba-nix-reconcile`, wrapped with Samba's Python bindings. |
+| `lib/reconciler.nix` | `samba-dc-reconcile`, wrapped with Samba's Python bindings. |
 | `modules/server.nix` | `nixosModules.server`: the DC, provisioning, configuration, TLS and the reconciler unit. |
 | `modules/client.nix` | `nixosModules.client`, a stub. |
 | `modules/devenv.nix` | This repository's development shell. |
-| `py/samba_nix/` | The reconciler: a pure planner and config parser, and the only module that imports Samba (`directory.py`). See its [README](../py/samba_nix/README.md). |
+| `py/samba_dc/` | The reconciler: a pure planner and config parser, and the only module that imports Samba (`directory.py`). See its [README](../py/samba_dc/README.md). |
 | `tests/` | One flake check per `.nix` file, the Python unit tests, and `fixtures/`. |
 | `.github/` | CI, Dependabot, releases and the repository settings as data (`repo-policy/`). |
 
@@ -39,7 +39,7 @@ nix flake check           # the flake checks CI runs, VM tests included
 prek run --all-files      # the hooks CI's lint job runs
 ```
 
-The shell puts `samba-tool`, `samba-nix-reconcile` and the lint tools on `PATH`, with Samba's Python bindings on `PYTHONPATH`. It runs no services: the DC is exercised by the VM tests.
+The shell puts `samba-tool`, `samba-dc-reconcile` and the lint tools on `PATH`, with Samba's Python bindings on `PYTHONPATH`. It runs no services: the DC is exercised by the VM tests.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/), as `committed.toml` defines them. Releases are cut by release-please, which fast-forwards the `release` branch to each tag.
 

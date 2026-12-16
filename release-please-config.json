@@ -5,12 +5,12 @@
   "include-component-in-tag": false,
   "packages": {
     ".": {
-      "package-name": "samba-nix",
+      "package-name": "nixos-samba-dc",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
         {
           "type": "toml",
-          "path": "py/samba_nix/pyproject.toml",
+          "path": "py/samba_dc/pyproject.toml",
           "jsonpath": "$.project.version"
         }
       ]

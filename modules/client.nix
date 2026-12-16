@@ -4,12 +4,12 @@
 {
   config.assertions = [
     {
-      assertion = !config.services.samba-nix.client.enable;
+      assertion = !config.services.samba-dc.client.enable;
       message = "not implemented yet";
     }
   ];
 
-  options.services.samba-nix.client.enable = lib.mkOption {
+  options.services.samba-dc.client.enable = lib.mkOption {
     default = false;
     description = "Join this host to the directory. Not implemented yet.";
     type = lib.types.bool;

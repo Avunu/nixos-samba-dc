@@ -6,10 +6,10 @@ tags: [users, groups, reconciler, posix]
 updated: 2026-12-15
 ---
 
-Users and groups are declared in `services.samba-nix.server.users` and `.groups`. After the DC starts, `samba-nix-reconcile` makes the directory match: it creates what is missing and corrects the attributes that differ. It runs at boot and whenever a rebuild changes the declared accounts.
+Users and groups are declared in `services.samba-dc.server.users` and `.groups`. After the DC starts, `samba-dc-reconcile` makes the directory match: it creates what is missing and corrects the attributes that differ. It runs at boot and whenever a rebuild changes the declared accounts.
 
 ```nix
-services.samba-nix.server = {
+services.samba-dc.server = {
   groups = {
     staff.gidNumber = 10000;
     admins = {
@@ -60,8 +60,8 @@ It **never deletes or removes**. A user taken out of the configuration stays in 
 To see what it would do without writing anything, set `reconcile.dryRun = true`. The unit then logs the pending changes and exits 2, which systemd counts as success. Run it again by hand at any time:
 
 ```sh
-sudo systemctl start samba-nix-reconcile
-journalctl -u samba-nix-reconcile
+sudo systemctl start samba-dc-reconcile
+journalctl -u samba-dc-reconcile
 ```
 
 Each change is one JSON line with `action`, `kind`, `name`, `dn`, `attribute`, `old`, `new` and `applied`.

@@ -1,4 +1,4 @@
-# The samba-nix NixOS modules: the domain controller (server.nix) and the client stub
+# The nixos-samba-dc NixOS modules: the domain controller (server.nix) and the client stub
 # (client.nix, not built yet).
 {
   imports = [

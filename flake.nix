@@ -37,12 +37,12 @@
 
       base = inputs.devops-nix.lib;
 
-      # Checks named samba-nix-<x>-check (VM tests: vm-test-run-samba-nix-<x>).
+      # Checks named samba-dc-<x>-check (VM tests: vm-test-run-samba-dc-<x>).
       checksFor =
         pkgs:
         base.checks.mk {
           inherit pkgs;
-          product = "samba-nix";
+          product = "nixos-samba-dc";
         };
 
       # lib/samba.nix: the Samba 4.25.3 domain controller build.
@@ -67,14 +67,14 @@
             inherit pkgs;
             # Working notes, which are kept out of the repository and are not Nix.
             ignore = [ ".scratch" ];
-            product = "samba-nix";
+            product = "nixos-samba-dc";
             src = self;
           };
           option-order = import ./tests/option-order.nix { inherit pkgs checks; };
           reconciler-unit = import ./tests/reconciler-unit.nix { inherit pkgs checks; };
           shared-config = base.checks.sharedConfig {
             inherit pkgs;
-            product = "samba-nix";
+            product = "nixos-samba-dc";
             src = self;
           };
           # actionlint (with shellcheck over each run:) and zizmor, offline,
@@ -102,7 +102,7 @@
               '';
         }
         # ci-pins, dependabot and check-names; env-vars does not apply, as
-        # samba-nix reads no SAMBA_NIX_* variables.
+        # nixos-samba-dc reads no SAMBA_DC_* variables.
         // removeAttrs (base.checks.conventions {
           checks = self.checks.${pkgs.stdenv.hostPlatform.system};
           # The pre-commit and GitHub Actions pull requests move only what this repository's
@@ -112,7 +112,7 @@
             { ecosystem = "github-actions"; }
           ];
           inherit pkgs;
-          product = "samba-nix";
+          product = "nixos-samba-dc";
           src = self;
         }) [ "env-vars" ]
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -147,7 +147,7 @@
 
       formatter = forAllSystems (
         pkgs:
-        pkgs.writeShellScriptBin "samba-nix-fmt" ''
+        pkgs.writeShellScriptBin "samba-dc-fmt" ''
           if [ "$#" -gt 0 ]; then exec ${pkgs.lib.getExe pkgs.nixfmt-rs} "$@"; fi
           exec ${pkgs.findutils}/bin/find . \
             \( -path ./.git -o -path ./.direnv -o -path ./.scratch \) -prune -o \

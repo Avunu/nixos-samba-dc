@@ -1,5 +1,5 @@
 # ty, run as the `ty` flake check over the reconciler and its tests. The reconciler is a
-# plain src layout (py/samba_nix/src/samba_nix), and the tests are the tests/test_*.py files
+# plain src layout (py/samba_dc/src/samba_dc), and the tests are the tests/test_*.py files
 # beside the flat tests/ directory.
 #
 # The Samba Python bindings (samba.samdb, samba.credentials, ...) are not under this tree.
@@ -8,16 +8,16 @@
 
 [environment]
 python-version = "3.14"
-root = ["py/samba_nix/src"]
+root = ["py/samba_dc/src"]
 
 [src]
-include = ["py/samba_nix/src", "tests/test_*.py"]
+include = ["py/samba_dc/src", "tests/test_*.py"]
 
 # Samba's bindings (samba.auth, samba.dsdb, ldb and the rest) are compiled extension modules
 # with no stubs, and ty resolves only Python source. Their imports in directory.py cannot be
 # resolved, so ty takes their types as Unknown there. The override is limited to that file.
 [[overrides]]
-include = ["py/samba_nix/src/samba_nix/directory.py"]
+include = ["py/samba_dc/src/samba_dc/directory.py"]
 
 [overrides.rules]
 import-not-found = "ignore"

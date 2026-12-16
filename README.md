@@ -1,11 +1,11 @@
-# samba-nix
+# nixos-samba-dc
 
 A Samba Active Directory domain controller, declared as NixOS modules: the domain, its TLS certificate, its password policy and its staff accounts and groups all live in your NixOS configuration. Built on [devops-nix](https://github.com/Avunu/devops-nix).
 
-**Documentation:** [docs.avunu.net/samba-nix/](https://docs.avunu.net/samba-nix/). The same pages are in [`docs/`](docs/README.md), so they also read on GitHub.
+**Documentation:** [docs.avunu.net/nixos-samba-dc/](https://docs.avunu.net/nixos-samba-dc/). The same pages are in [`docs/`](docs/README.md), so they also read on GitHub.
 
 > [!IMPORTANT]
-> samba-nix has no release yet. The domain controller (`nixosModules.server`) works and is tested in NixOS VMs. The client module and sign-in through Authelia are stubs: enabling either fails evaluation.
+> nixos-samba-dc has no release yet. The domain controller (`nixosModules.server`) works and is tested in NixOS VMs. The client module and sign-in through Authelia are stubs: enabling either fails evaluation.
 
 ## What it provides
 
@@ -18,11 +18,11 @@ A Samba Active Directory domain controller, declared as NixOS modules: the domai
 
 ```nix
 # flake inputs
-samba-nix.url = "github:Avunu/samba-nix";
+nixos-samba-dc.url = "github:Avunu/nixos-samba-dc";
 
 # the DC host's configuration; secrets are files outside the Nix store
-imports = [ inputs.samba-nix.nixosModules.server ];
-services.samba-nix.server = {
+imports = [ inputs.nixos-samba-dc.nixosModules.server ];
+services.samba-dc.server = {
   enable = true;
   domain = {
     realm = "AD.EXAMPLE.COM";
@@ -50,7 +50,7 @@ The DC also needs a certificate before it starts. See [Getting started](docs/get
 | add, change or disable accounts | [Users and groups](docs/users-and-groups.md) |
 | renew certificates, tune the policy or move the state | [Operations](docs/operations.md) |
 | look up an option | [Options](docs/options.md) |
-| work on samba-nix itself | [Repository layout](docs/layout.md) |
+| work on nixos-samba-dc itself | [Repository layout](docs/layout.md) |
 
 ## Development
 

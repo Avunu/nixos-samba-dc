@@ -1,5 +1,5 @@
 # ty over the reconciler and its tests, the `ty` flake check. The configuration
-# is the root ty.toml: python-version 3.14, py/samba_nix/src as the first-party root, and the
+# is the root ty.toml: python-version 3.14, py/samba_dc/src as the first-party root, and the
 # tests/test_*.py files.
 #
 # Samba's Python bindings are not under this tree. The check adds the Samba build's
@@ -21,7 +21,7 @@ let
   sources = lib.fileset.toSource {
     fileset = lib.fileset.unions [
       ../ty.toml
-      ../py/samba_nix/src
+      ../py/samba_dc/src
       (lib.fileset.fileFilter (file: file.hasExt "py" && lib.hasPrefix "test_" file.name) ../tests)
     ];
     root = ../.;

@@ -13,7 +13,7 @@ let
   python = pkgs.python3;
 
   # The release version, from the project's pyproject.toml.
-  version = (builtins.fromTOML (builtins.readFile ../py/samba_nix/pyproject.toml)).project.version;
+  version = (builtins.fromTOML (builtins.readFile ../py/samba_dc/pyproject.toml)).project.version;
 
   # The test modules sit beside the flat tests/ directory, so only they are copied.
   testModules = lib.fileset.toSource {
@@ -24,12 +24,12 @@ in
 python.pkgs.buildPythonPackage {
   build-system = [ python.pkgs.setuptools ];
   meta = {
-    description = "Unit tests for samba-nix-reconcile, without a domain controller";
+    description = "Unit tests for samba-dc-reconcile, without a domain controller";
     license = lib.licenses.mit;
   };
   nativeCheckInputs = [ python.pkgs.unittestCheckHook ];
   # The project's own name: the metadata check looks for the package under it.
-  pname = "samba-nix-reconcile";
+  pname = "samba-dc-reconcile";
   postPatch = ''
     mkdir tests
     cp ${testModules}/test_*.py tests/
@@ -39,7 +39,7 @@ python.pkgs.buildPythonPackage {
     export PYTHONPATH="$PWD/src:$PYTHONPATH"
   '';
   pyproject = true;
-  src = ../py/samba_nix;
+  src = ../py/samba_dc;
   unittestFlags = [
     "-s"
     "tests"

@@ -1,5 +1,5 @@
 # The reconciler against a live domain controller. The
-# directory is declared through services.samba-nix.server, and the reconciler reads the same
+# directory is declared through services.samba-dc.server, and the reconciler reads the same
 # declaration as JSON. The test checks:
 #   - the first run applies the changes the declaration needs, and reports each one
 #   - a second run writes nothing and exits 0
@@ -213,7 +213,7 @@ let
   fixtures = {
     # Before provisioning too: it reads the admin password file that these create.
     before = [
-      "samba-nix-provision.service"
+      "samba-dc-provision.service"
       "samba-dc.service"
     ];
     path = [
@@ -253,7 +253,7 @@ checks.nixosTest "reconciler" {
       readback
     ];
     imports = [ ../modules/server.nix ];
-    services.samba-nix.server = {
+    services.samba-dc.server = {
       adminPasswordFile = "/run/samba-test/admin-password";
       dns.backend = "SAMBA_INTERNAL";
       domain = {
@@ -304,7 +304,7 @@ checks.nixosTest "reconciler" {
 
     def reconcile(config, out, extra=""):
         return dc.execute(
-            f"samba-nix-reconcile --config {config} --smb-conf {SMB_CONF} {extra}"
+            f"samba-dc-reconcile --config {config} --smb-conf {SMB_CONF} {extra}"
             f" > /run/samba-test/{out}.jsonl 2> /run/samba-test/{out}.err"
         )[0]
 
@@ -324,7 +324,7 @@ checks.nixosTest "reconciler" {
     dc.wait_until_succeeds("test -S /var/lib/samba/private/ldap_priv/ldapi", timeout=900)
     # The socket file can exist before the LDAP server answers on it. The configure step
     # connects with retries, so waiting for it means the first reconcile run can connect.
-    dc.wait_for_unit("samba-nix-configure.service")
+    dc.wait_for_unit("samba-dc-configure.service")
     secret = dc.succeed(f"cat {SECRET_FILE}").strip()
 
     # 1. The first run applies what the declaration needs, and reports each change.

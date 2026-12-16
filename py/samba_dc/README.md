@@ -1,10 +1,10 @@
-# samba-nix-reconcile
+# samba-dc-reconcile
 
 Makes a running Samba AD domain controller match the declared directory. The declaration
 is the JSON that `modules/server.nix` renders into the Nix store. It holds no secret.
 
 ```
-samba-nix-reconcile --config PATH [--url URL] [--smb-conf PATH] [--dry-run]
+samba-dc-reconcile --config PATH [--url URL] [--smb-conf PATH] [--dry-run]
 ```
 
 | Exit | Meaning |

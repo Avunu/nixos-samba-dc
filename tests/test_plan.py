@@ -10,8 +10,8 @@ import unittest
 from dataclasses import replace
 from typing import Any
 
-from samba_nix.config import Config, parse_config
-from samba_nix.model import (
+from samba_dc.config import Config, parse_config
+from samba_dc.model import (
     UF_ACCOUNTDISABLE,
     UF_NORMAL_ACCOUNT,
     Change,
@@ -20,7 +20,7 @@ from samba_nix.model import (
     LiveUser,
     norm_dn,
 )
-from samba_nix.plan import plan
+from samba_dc.plan import plan
 
 BASE = "DC=ad,DC=example,DC=com"
 OU = "OU=Staff,DC=ad,DC=example,DC=com"
