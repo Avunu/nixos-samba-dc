@@ -1,4 +1,4 @@
-"""samba-nix server VM checks. Runs in the NixOS test VM as real root.
+"""nixos-samba-dc server VM checks. Runs in the NixOS test VM as real root.
 
 These checks run against the module: the configure step, provisioning, the stand-ins and
 the systemd units. Each check prints one RESULT line, and a failed check does not stop the
@@ -276,9 +276,9 @@ def t_module_state():
 
 
 def t_provision_idempotent():
-    # Provisioning runs once. A second start keeps the same database (samba-nix-admin.py).
+    # Provisioning runs once. A second start keeps the same database (samba-dc-admin.py).
     before = os.stat(f"{PRIV}/sam.ldb").st_ino
-    rc, out = sh("systemctl restart samba-nix-provision.service")
+    rc, out = sh("systemctl restart samba-dc-provision.service")
     # The DC requires the provisioning unit, so a restart of one restarts the other.
     ready = wait_ready()
     after = os.stat(f"{PRIV}/sam.ldb").st_ino
@@ -292,8 +292,8 @@ def t_provision_idempotent():
 def t_journal():
     # Neither password is printed by provisioning, configure or the DC.
     _, journal = sh(
-        "journalctl --no-pager -b -u samba-nix-provision.service "
-        "-u samba-nix-configure.service -u samba-dc.service"
+        "journalctl --no-pager -b -u samba-dc-provision.service "
+        "-u samba-dc-configure.service -u samba-dc.service"
     )
     leaked = [
         label
@@ -366,7 +366,7 @@ def t_directory_state():
 
 
 def t_policy():
-    # The policy is applied on every start by samba-nix-configure, with minimum age 0. Each
+    # The policy is applied on every start by samba-dc-configure, with minimum age 0. Each
     # value is checked exactly; a substring match would pass "10" for "110".
     shown = [line.strip() for line in policy_text().splitlines()]
     wanted = [
@@ -401,7 +401,7 @@ def t_reset_right():
 
     # Idempotent: a second configure writes no second ACE and leaves the policy as it was.
     policy_before = policy_text()
-    rc, out = sh("systemctl restart samba-nix-configure.service")
+    rc, out = sh("systemctl restart samba-dc-configure.service")
     record(
         "configure is idempotent: a restart keeps one reset ACE and the same policy",
         rc == 0 and len(reset_aces(sid_svc)) == 1 and policy_text() == policy_before,
@@ -738,7 +738,7 @@ def main():
     note(
         "Not tested here: UDP over WARP with QUIC pinned needs a WARP client, "
         "the node clock needs the real node, and the ZFS xattr setting needs ZFS. "
-        "The Let's Encrypt renewal through samba-nix-tls-sync has no test yet; "
+        "The Let's Encrypt renewal through samba-dc-tls-sync has no test yet; "
         "the reconciler is off in this VM (tests/reconciler.nix covers it)."
     )
     return 0 if passed == len(RESULTS) else 1

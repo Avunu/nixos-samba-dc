@@ -1,6 +1,6 @@
 # The domain controller in a NixOS VM: the configure checks, run against the module.
 # checks.nixosTest "server-vm" gives the check
-# vm-test-run-samba-nix-server-vm.
+# vm-test-run-samba-dc-server-vm.
 #
 # The test stands in for the deployment, in fixtures/server-vm/prep.sh: the DC's address,
 # a node-specific address that must not be advertised, and the certificates. It does not
@@ -43,7 +43,7 @@ checks.nixosTest "server-vm" {
     };
     imports = [ ../modules/server.nix ];
     networking.firewall.enable = false;
-    services.samba-nix.server = {
+    services.samba-dc.server = {
       adminPasswordFile = "/var/lib/samba-test/admin-password";
       domain = {
         netbiosName = "EXAMPLE";
@@ -59,7 +59,7 @@ checks.nixosTest "server-vm" {
     };
     systemd.services.samba-test-prep = {
       before = [
-        "samba-nix-provision.service"
+        "samba-dc-provision.service"
         "samba-dc.service"
       ];
       description = "Test stand-ins for the deployment: the DC address, certificates and passwords";
@@ -80,7 +80,7 @@ checks.nixosTest "server-vm" {
     dc.start()
     dc.wait_for_unit("multi-user.target")
     dc.wait_for_unit("samba-dc.service")
-    dc.wait_for_unit("samba-nix-configure.service")
+    dc.wait_for_unit("samba-dc-configure.service")
     status, out = dc.execute(
         "PYTHONPATH=${pythonPath} SMB_CONF_PATH=/etc/samba/smb.conf "
         "${pythonEnv}/bin/python3 /etc/samba-test/checks.py 2>&1"

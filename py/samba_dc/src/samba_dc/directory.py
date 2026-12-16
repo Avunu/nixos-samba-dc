@@ -24,8 +24,8 @@ from samba.dsdb import GTYPE_SECURITY_GLOBAL_GROUP
 from samba.param import LoadParm
 from samba.samdb import SamDB
 
-from samba_nix.config import Config
-from samba_nix.model import (
+from samba_dc.config import Config
+from samba_dc.model import (
     UF_ACCOUNTDISABLE,
     UF_NORMAL_ACCOUNT,
     Change,

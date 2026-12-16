@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from samba_nix.config import ConfigError, load_config, parse_config
+from samba_dc.config import ConfigError, load_config, parse_config
 
 BASE = "DC=ad,DC=example,DC=com"
 OU = "OU=Staff,DC=ad,DC=example,DC=com"
@@ -305,7 +305,7 @@ class LoadConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = self.write(Path(tmp), json.dumps(declaration()))
             with (
-                mock.patch("samba_nix.config.json.loads", side_effect=RecursionError),
+                mock.patch("samba_dc.config.json.loads", side_effect=RecursionError),
                 self.assertRaises(ConfigError) as raised,
             ):
                 load_config(path)

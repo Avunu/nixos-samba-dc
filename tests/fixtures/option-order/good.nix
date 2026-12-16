@@ -25,9 +25,9 @@
     b = a;
   };
   # Dotted names group by their first segment, and a segment may repeat.
-  services.samba-nix.server.enable = true;
-  services.samba-nix.server.hostIp = "198.51.100.10";
-  services.samba-nix.server.domain.realm = "AD.EXAMPLE.COM";
+  services.samba-dc.server.enable = true;
+  services.samba-dc.server.hostIp = "198.51.100.10";
+  services.samba-dc.server.domain.realm = "AD.EXAMPLE.COM";
   zeta = {
     inherit lib;
   };

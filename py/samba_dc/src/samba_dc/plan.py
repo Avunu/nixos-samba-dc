@@ -14,8 +14,8 @@ Running the plan again after the changes are applied gives an empty list.
 
 from __future__ import annotations
 
-from samba_nix.config import Config, Group, User
-from samba_nix.model import Change, Directory, norm_dn
+from samba_dc.config import Config, Group, User
+from samba_dc.model import Change, Directory, norm_dn
 
 
 def plan(config: Config, live: Directory) -> list[Change]:

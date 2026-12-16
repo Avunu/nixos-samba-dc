@@ -10,7 +10,7 @@
   ...
 }:
 let
-  cfg = config.services.samba-nix.server;
+  cfg = config.services.samba-dc.server;
 
   # The AD base DN from the Kerberos realm: AD.EXAMPLE.COM -> DC=ad,DC=example,DC=com.
   baseDn = lib.concatMapStringsSep "," (part: "DC=${lib.toLower part}") (
@@ -24,7 +24,7 @@ let
   # The privileged socket. Its path is percent-encoded into the ldapi URL.
   ldapiUrl = "ldapi://" + lib.replaceStrings [ "/" ] [ "%2F" ] ldapiPath;
 
-  # POSIX login names, as the reconciler reads them (py/samba_nix/config.py).
+  # POSIX login names, as the reconciler reads them (py/samba_dc/config.py).
   # At most 20 characters, a letter first, and never a trailing dot (Samba refuses one).
   nameRegex = "[a-z]([a-z0-9._-]{0,18}[a-z0-9_-])?";
   validName = name: builtins.match nameRegex name != null;
@@ -80,7 +80,7 @@ let
   # The declared directory, in the shape the reconciler reads. Groups
   # and users are in name order, because attribute sets iterate in that order. Membership
   # is declared on the group or on the user; the reconciler takes the union.
-  reconcileConfig = pkgs.writeText "samba-nix-reconcile.json" (
+  reconcileConfig = pkgs.writeText "samba-dc-reconcile.json" (
     builtins.toJSON {
       inherit baseDn;
       groups = lib.mapAttrsToList (name: group: {
@@ -107,7 +107,7 @@ let
   );
 
   # What the admin steps need. It names files that hold secrets, and it holds no secret.
-  adminConfig = pkgs.writeText "samba-nix-admin.json" (
+  adminConfig = pkgs.writeText "samba-dc-admin.json" (
     builtins.toJSON {
       inherit baseDn ldapiPath smbConf;
       inherit (cfg)
@@ -135,12 +135,12 @@ let
   );
 
   # Provisioning and configuration, in Python, on Samba's bindings. The script is written
-  # to the store as samba-nix-admin.py.
-  adminScript = pkgs.writeText "samba-nix-admin.py" ''
-    """samba-nix: the DC's admin steps, run by systemd.
+  # to the store as samba-dc-admin.py.
+  adminScript = pkgs.writeText "samba-dc-admin.py" ''
+    """nixos-samba-dc: the DC's admin steps, run by systemd.
 
-        samba-nix-admin.py provision CONFIG   once: create the domain
-        samba-nix-admin.py configure CONFIG   on every start: policy, OU, bind account, reset right
+        samba-dc-admin.py provision CONFIG   once: create the domain
+        samba-dc-admin.py configure CONFIG   on every start: policy, OU, bind account, reset right
 
     CONFIG is the JSON that modules/server.nix renders. It names files that hold secrets, and
     it holds no secret. The admin password is read from its file and given to
@@ -172,7 +172,7 @@ let
     from samba.provision import provision
     from samba.samdb import SamDB
 
-    log = logging.getLogger("samba-nix")
+    log = logging.getLogger("nixos-samba-dc")
 
     # User-Force-Change-Password, the reset right, on user objects only.
     RESET_RIGHT = "00299570-246d-11d0-a768-00aa006e0529"
@@ -198,7 +198,7 @@ let
         with open(path, encoding="utf-8") as handle:
             value = handle.read().rstrip("\r\n")
         if not value:
-            raise SystemExit(f"samba-nix: the secret file {path} is empty")
+            raise SystemExit(f"nixos-samba-dc: the secret file {path} is empty")
         return value
 
 
@@ -210,7 +210,7 @@ let
         )
         if proc.returncode != 0:
             raise SystemExit(
-                f"samba-nix: samba-tool {' '.join(args[:3])} failed: {proc.stderr.strip()}"
+                f"nixos-samba-dc: samba-tool {' '.join(args[:3])} failed: {proc.stderr.strip()}"
             )
         return proc.stdout
 
@@ -236,11 +236,11 @@ let
                 except ldb.LdbError as exc:
                     last = exc
             time.sleep(1)
-        raise SystemExit(f"samba-nix: the DC is not serving on {path}: {last}")
+        raise SystemExit(f"nixos-samba-dc: the DC is not serving on {path}: {last}")
 
 
     def provision_domain(cfg):
-        marker = os.path.join(cfg["stateDir"], "samba-nix-identity.json")
+        marker = os.path.join(cfg["stateDir"], "samba-dc-identity.json")
         identity = {"netbiosName": cfg["netbiosName"], "realm": cfg["realm"]}
         if os.path.exists(marker):
             with open(marker, encoding="utf-8") as handle:
@@ -342,7 +342,7 @@ let
         scope = cfg["resetScopeDn"]
         dn, sid = find_account(db, cfg["bindAccount"])
         if sid is None:
-            raise SystemExit(f"samba-nix: the bind account {cfg['bindAccount']} is missing")
+            raise SystemExit(f"nixos-samba-dc: the bind account {cfg['bindAccount']} is missing")
         listing = samba_tool(cfg, "dsacl", "get", f"--objectdn={scope}")
         ace = r"\(OA;[^;)]*;CR;" + RESET_RIGHT + r";[^;)]*;" + re.escape(sid) + r"\)"
         if re.search(ace, listing, re.IGNORECASE):
@@ -370,9 +370,9 @@ let
 
     def main(argv):
         if len(argv) != 3 or argv[1] not in ("provision", "configure"):
-            print("usage: samba-nix-admin.py provision|configure CONFIG", file=sys.stderr)
+            print("usage: samba-dc-admin.py provision|configure CONFIG", file=sys.stderr)
             return 2
-        logging.basicConfig(level=logging.INFO, format="samba-nix: %(message)s")
+        logging.basicConfig(level=logging.INFO, format="nixos-samba-dc: %(message)s")
         cfg = load_config(argv[2])
         if argv[1] == "provision":
             return provision_domain(cfg)
@@ -386,7 +386,7 @@ let
   # Test of the DC's certificate files before it starts. A bad key at start
   # takes the whole DC down, so the unit refuses to start instead.
   tlsCheck = pkgs.writeShellApplication {
-    name = "samba-nix-tls-check";
+    name = "samba-dc-tls-check";
     runtimeInputs = [
       pkgs.coreutils
       pkgs.openssl
@@ -395,27 +395,27 @@ let
       dir="$1"
       for file in cert.pem key.pem ca.pem; do
         if [ ! -s "$dir/$file" ]; then
-          echo "samba-nix: $dir/$file is missing; the DC needs cert.pem, key.pem and ca.pem" >&2
+          echo "nixos-samba-dc: $dir/$file is missing; the DC needs cert.pem, key.pem and ca.pem" >&2
           exit 1
         fi
       done
       mode=$(stat -c '%a %U' "$dir/key.pem")
       if [ "$mode" != "600 root" ]; then
-        echo "samba-nix: $dir/key.pem must be mode 0600 owned by root, found $mode" >&2
+        echo "nixos-samba-dc: $dir/key.pem must be mode 0600 owned by root, found $mode" >&2
         exit 1
       fi
       # A key from one renewal and a certificate from another passes the checks above, and
       # the DC then refuses to start. Compare the public keys; print nothing secret.
       if ! cert_pub=$(openssl x509 -in "$dir/cert.pem" -noout -pubkey </dev/null 2>/dev/null); then
-        echo "samba-nix: $dir/cert.pem is not a certificate" >&2
+        echo "nixos-samba-dc: $dir/cert.pem is not a certificate" >&2
         exit 1
       fi
       if ! key_pub=$(openssl pkey -in "$dir/key.pem" -pubout </dev/null 2>/dev/null); then
-        echo "samba-nix: $dir/key.pem is not a private key" >&2
+        echo "nixos-samba-dc: $dir/key.pem is not a private key" >&2
         exit 1
       fi
       if [ "$cert_pub" != "$key_pub" ]; then
-        echo "samba-nix: $dir/key.pem does not match $dir/cert.pem" >&2
+        echo "nixos-samba-dc: $dir/key.pem does not match $dir/cert.pem" >&2
         exit 1
       fi
     '';
@@ -426,7 +426,7 @@ let
   # (the leaf and the intermediates), and ca.pem is the trust store.
   certDir = config.security.acme.certs.${cfg.tls.acme.domain}.directory or "";
   tlsSync = pkgs.writeShellApplication {
-    name = "samba-nix-tls-sync";
+    name = "samba-dc-tls-sync";
     runtimeInputs = [ pkgs.coreutils ];
     text = ''
       src="${certDir}"
@@ -448,16 +448,16 @@ let
 
   # The reconciler waits for the privileged socket, then runs.
   reconcileRun = pkgs.writeShellApplication {
-    name = "samba-nix-reconcile-run";
+    name = "samba-dc-reconcile-run";
     runtimeInputs = [ pkgs.coreutils ];
     text = ''
       for _ in $(seq 1 120); do
         if [ -S "${ldapiPath}" ]; then
-          exec ${cfg.reconcile.package}/bin/samba-nix-reconcile --config ${reconcileConfig} --smb-conf ${smbConf} --url ${ldapiUrl}${dryRunFlag}
+          exec ${cfg.reconcile.package}/bin/samba-dc-reconcile --config ${reconcileConfig} --smb-conf ${smbConf} --url ${ldapiUrl}${dryRunFlag}
         fi
         sleep 1
       done
-      echo "samba-nix: ${ldapiPath} did not appear; the DC is not serving" >&2
+      echo "nixos-samba-dc: ${ldapiPath} did not appear; the DC is not serving" >&2
       exit 1
     '';
   };
@@ -473,23 +473,23 @@ in
     assertions = [
       {
         assertion = !cfg.authelia.enable;
-        message = "services.samba-nix.server.authelia.enable: not implemented yet";
+        message = "services.samba-dc.server.authelia.enable: not implemented yet";
       }
       {
         assertion = cfg.adminPasswordFile != null;
-        message = "services.samba-nix.server.adminPasswordFile must name the file that holds the DC's admin password";
+        message = "services.samba-dc.server.adminPasswordFile must name the file that holds the DC's admin password";
       }
       {
         assertion = cfg.adminPasswordFile == null || !lib.hasPrefix "/nix/store/" cfg.adminPasswordFile;
-        message = "services.samba-nix.server.adminPasswordFile must not be in the Nix store, which is world-readable";
+        message = "services.samba-dc.server.adminPasswordFile must not be in the Nix store, which is world-readable";
       }
       {
         assertion = !cfg.tls.acme.enable || cfg.tls.acme.acceptTerms;
-        message = "services.samba-nix.server.tls.acme.acceptTerms must be true to use Let's Encrypt";
+        message = "services.samba-dc.server.tls.acme.acceptTerms must be true to use Let's Encrypt";
       }
       {
         assertion = lib.hasSuffix ",${lib.toLower baseDn}" (lib.toLower cfg.domain.usersOu);
-        message = "services.samba-nix.server.domain.usersOu must lie under the base DN ${baseDn}";
+        message = "services.samba-dc.server.domain.usersOu must lie under the base DN ${baseDn}";
       }
       {
         # Strictly under the base DN: a scope at the base itself would reach every account,
@@ -497,19 +497,19 @@ in
         assertion =
           cfg.resetRight.scopeDn == null
           || lib.hasSuffix ",${lib.toLower baseDn}" (lib.toLower cfg.resetRight.scopeDn);
-        message = "services.samba-nix.server.resetRight.scopeDn must lie under the base DN ${baseDn}, not be it";
+        message = "services.samba-dc.server.resetRight.scopeDn must lie under the base DN ${baseDn}, not be it";
       }
       {
         assertion = !cfg.tls.acme.enable || cfg.tls.acme.domain != null;
-        message = "services.samba-nix.server.tls.acme.domain must be set when tls.acme.enable is on";
+        message = "services.samba-dc.server.tls.acme.domain must be set when tls.acme.enable is on";
       }
       {
         assertion = cfg.resetRight.scopeDn == null || cfg.resetRight.bindPasswordFile != null;
-        message = "services.samba-nix.server.resetRight.bindPasswordFile must be set when resetRight.scopeDn is set";
+        message = "services.samba-dc.server.resetRight.bindPasswordFile must be set when resetRight.scopeDn is set";
       }
       {
         assertion = validName cfg.resetRight.bindAccount;
-        message = "services.samba-nix.server.resetRight.bindAccount must be a POSIX login name: lower case, a letter first, at most 20 of [a-z0-9._-]";
+        message = "services.samba-dc.server.resetRight.bindAccount must be a POSIX login name: lower case, a letter first, at most 20 of [a-z0-9._-]";
       }
       {
         assertion = lib.all validName (lib.attrNames cfg.users ++ lib.attrNames cfg.groups);
@@ -517,11 +517,11 @@ in
       }
       {
         assertion = allUnique (map (user: user.uidNumber) users);
-        message = "services.samba-nix.server.users.*.uidNumber must be unique";
+        message = "services.samba-dc.server.users.*.uidNumber must be unique";
       }
       {
         assertion = allUnique (map (group: group.gidNumber) groups);
-        message = "services.samba-nix.server.groups.*.gidNumber must be unique";
+        message = "services.samba-dc.server.groups.*.gidNumber must be unique";
       }
       {
         assertion = lib.all (id: id >= 10000) (
@@ -535,17 +535,17 @@ in
         assertion = lib.all (member: lib.hasAttr member cfg.users) (
           lib.concatMap (group: group.members) groups
         );
-        message = "services.samba-nix.server.groups.*.members must name users declared in users";
+        message = "services.samba-dc.server.groups.*.members must name users declared in users";
       }
       {
         assertion = lib.all (group: lib.hasAttr group cfg.groups) (lib.concatMap (user: user.groups) users);
-        message = "services.samba-nix.server.users.*.groups must name groups declared in groups";
+        message = "services.samba-dc.server.users.*.groups must name groups declared in groups";
       }
     ];
 
     environment.etc."samba/smb.conf".source = smbConf;
-    environment.etc."samba-nix/admin.json".source = adminConfig;
-    environment.etc."samba-nix/reconcile.json".source = reconcileConfig;
+    environment.etc."nixos-samba-dc/admin.json".source = adminConfig;
+    environment.etc."nixos-samba-dc/reconcile.json".source = reconcileConfig;
     environment.systemPackages = [ cfg.package ];
 
     security.acme.acceptTerms = cfg.tls.acme.acceptTerms;
@@ -559,7 +559,7 @@ in
           # A P-384 leaf key. nixpkgs asks for P-256 unless told otherwise, and Let's Encrypt
           # issues P-384 on request.
           keyType = "ec384";
-          postRun = "${tlsSync}/bin/samba-nix-tls-sync";
+          postRun = "${tlsSync}/bin/samba-dc-tls-sync";
           profile = cfg.tls.acme.profile;
         }
         // lib.optionalAttrs (cfg.tls.acme.server != null) { server = cfg.tls.acme.server; };
@@ -568,13 +568,13 @@ in
 
     systemd.services = {
       samba-dc = {
-        after = [ "samba-nix-provision.service" ] ++ acmeUnits;
-        description = "Samba Active Directory domain controller (samba-nix)";
-        requires = [ "samba-nix-provision.service" ];
+        after = [ "samba-dc-provision.service" ] ++ acmeUnits;
+        description = "Samba Active Directory domain controller (nixos-samba-dc)";
+        requires = [ "samba-dc-provision.service" ];
         serviceConfig = {
           Environment = [ "SMB_CONF_PATH=${smbConf}" ];
           ExecStart = "${cfg.package}/sbin/samba --foreground --no-process-group -s ${smbConf}";
-          ExecStartPre = "${tlsCheck}/bin/samba-nix-tls-check ${tlsDir}";
+          ExecStartPre = "${tlsCheck}/bin/samba-dc-tls-check ${tlsDir}";
           LimitNOFILE = 16384;
           Restart = "on-abnormal";
           RestartSec = 5;
@@ -583,9 +583,9 @@ in
         wantedBy = [ "multi-user.target" ];
         wants = acmeUnits;
       };
-      samba-nix-configure = {
+      samba-dc-configure = {
         after = [ "samba-dc.service" ];
-        description = "Apply the samba-nix password policy, OU, bind account and reset right";
+        description = "Apply the nixos-samba-dc password policy, OU, bind account and reset right";
         path = [ cfg.package ];
         serviceConfig = {
           Environment = adminEnv;
@@ -597,9 +597,9 @@ in
         wantedBy = [ "multi-user.target" ];
         wants = [ "samba-dc.service" ];
       };
-      samba-nix-provision = {
+      samba-dc-provision = {
         before = [ "samba-dc.service" ];
-        description = "Provision the samba-nix domain, once";
+        description = "Provision the nixos-samba-dc domain, once";
         path = [ cfg.package ];
         serviceConfig = {
           Environment = adminEnv;
@@ -612,12 +612,12 @@ in
       };
     }
     // lib.optionalAttrs cfg.reconcile.enable {
-      samba-nix-reconcile = {
-        after = [ "samba-nix-configure.service" ];
-        description = "Make the DC match the declared samba-nix directory";
-        requires = [ "samba-nix-configure.service" ];
+      samba-dc-reconcile = {
+        after = [ "samba-dc-configure.service" ];
+        description = "Make the DC match the declared nixos-samba-dc directory";
+        requires = [ "samba-dc-configure.service" ];
         serviceConfig = {
-          ExecStart = "${reconcileRun}/bin/samba-nix-reconcile-run";
+          ExecStart = "${reconcileRun}/bin/samba-dc-reconcile-run";
           TimeoutStartSec = 900;
           Type = "oneshot";
         }
@@ -639,7 +639,7 @@ in
     ];
   };
 
-  options.services.samba-nix.server = {
+  options.services.samba-dc.server = {
     adminPasswordFile = lib.mkOption {
       default = null;
       description = "The file that holds the DC's admin password. Read by provisioning only, never on a command line, never in the store.";
@@ -687,7 +687,7 @@ in
     };
     enable = lib.mkOption {
       default = false;
-      description = "Run the samba-nix domain controller on this host.";
+      description = "Run the nixos-samba-dc domain controller on this host.";
       type = lib.types.bool;
     };
     groups = lib.mkOption {
@@ -776,7 +776,7 @@ in
           samba = cfg.package;
         };
         defaultText = lib.literalExpression "import ../lib/reconciler.nix { inherit pkgs; samba = <package>; }";
-        description = "The reconciler, samba-nix-reconcile, built against the Samba package.";
+        description = "The reconciler, samba-dc-reconcile, built against the Samba package.";
         type = lib.types.package;
       };
     };

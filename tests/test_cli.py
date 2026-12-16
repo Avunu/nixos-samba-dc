@@ -1,6 +1,6 @@
 """The command line and its output, without a DC.
 
-The live half (samba_nix.directory) is replaced by a fake for the run tests, so the exit
+The live half (samba_dc.directory) is replaced by a fake for the run tests, so the exit
 codes and the JSON lines are checked with the real plan and the real config checks.
 """
 
@@ -18,11 +18,11 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-import samba_nix
-from samba_nix import cli
-from samba_nix.config import Config, parse_config
-from samba_nix.model import Change, Directory
-from samba_nix.plan import plan
+import samba_dc
+from samba_dc import cli
+from samba_dc.config import Config, parse_config
+from samba_dc.model import Change, Directory
+from samba_dc.plan import plan
 
 BASE = "DC=ad,DC=example,DC=com"
 OU = "OU=Staff,DC=ad,DC=example,DC=com"
@@ -58,7 +58,7 @@ def small_declaration() -> dict[str, Any]:
 
 
 def fake_directory_module(fail_on: str | None) -> types.SimpleNamespace:
-    """Stands in for samba_nix.directory. The live state is always empty."""
+    """Stands in for samba_dc.directory. The live state is always empty."""
 
     class RecordingApplier:
         def __init__(self, db: object, config: Config, live: Directory) -> None:
@@ -87,8 +87,8 @@ def _read_directory(db: object, base_dn: object) -> Directory:
 def fake_live(fail_on: str | None = None) -> Generator[None]:
     module = fake_directory_module(fail_on)
     with (
-        mock.patch.dict(sys.modules, {"samba_nix.directory": module}),
-        mock.patch.object(samba_nix, "directory", module, create=True),
+        mock.patch.dict(sys.modules, {"samba_dc.directory": module}),
+        mock.patch.object(samba_dc, "directory", module, create=True),
     ):
         yield
 

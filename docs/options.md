@@ -1,12 +1,12 @@
 ---
 title: Options
-description: Every services.samba-nix.server option, with its default.
+description: Every services.samba-dc.server option, with its default.
 order: 4
 tags: [reference, options]
 updated: 2026-12-15
 ---
 
-All options are under `services.samba-nix.server`. Options marked "fixed at provision" are read only when the domain is first created.
+All options are under `services.samba-dc.server`. Options marked "fixed at provision" are read only when the domain is first created.
 
 ## Domain and host
 
@@ -59,7 +59,7 @@ All options are under `services.samba-nix.server`. Options marked "fixed at prov
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `reconcile.enable` | `true` | Run `samba-nix-reconcile` after the DC starts. |
+| `reconcile.enable` | `true` | Run `samba-dc-reconcile` after the DC starts. |
 | `reconcile.dryRun` | `false` | Log the pending changes and write nothing. |
 | `reconcile.package` | built from `package` | The reconciler. |
 
@@ -93,4 +93,4 @@ All options are under `services.samba-nix.server`. Options marked "fixed at prov
 | Option | Status |
 | --- | --- |
 | `authelia.enable` | A stub. Enabling it fails evaluation. |
-| `services.samba-nix.client.enable` (`nixosModules.client`) | A stub. Enabling it fails evaluation. |
+| `services.samba-dc.client.enable` (`nixosModules.client`) | A stub. Enabling it fails evaluation. |

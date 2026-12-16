@@ -1,6 +1,6 @@
-"""samba-nix-reconcile: the command line.
+"""samba-dc-reconcile: the command line.
 
-    samba-nix-reconcile --config PATH [--url URL] [--smb-conf PATH] [--dry-run]
+    samba-dc-reconcile --config PATH [--url URL] [--smb-conf PATH] [--dry-run]
 
 Exit codes:
     0  converged: nothing was pending, or every pending change was applied
@@ -20,11 +20,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
 
-from samba_nix.config import Config, ConfigError, load_config
-from samba_nix.model import Change
-from samba_nix.plan import plan
+from samba_dc.config import Config, ConfigError, load_config
+from samba_dc.model import Change
+from samba_dc.plan import plan
 
-PROG = "samba-nix-reconcile"
+PROG = "samba-dc-reconcile"
 EXIT_CONVERGED = 0
 EXIT_ERROR = 1
 EXIT_PENDING = 2
@@ -42,7 +42,7 @@ class _Parser(argparse.ArgumentParser):
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog=PROG,
-        description="Make a running Samba AD DC match the declared samba-nix directory.",
+        description="Make a running Samba AD DC match the declared nixos-samba-dc directory.",
     )
     parser.add_argument(
         "--config",
@@ -85,7 +85,7 @@ def _run(config: Config, args: argparse.Namespace) -> int:
     # Samba is imported here, not at module level, so the config checks above run on any
     # machine, and a missing Samba is reported as an error rather than a traceback.
     try:
-        from samba_nix import directory
+        from samba_dc import directory
 
         db = directory.connect(args.smb_conf, args.url)
         live = directory.read_directory(db, config.base_dn)
