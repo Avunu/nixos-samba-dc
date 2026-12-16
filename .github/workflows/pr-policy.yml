@@ -65,8 +65,11 @@ jobs:
             author=$PR_AUTHOR
             head=$HEAD_SHA
           else
+            # Only this repository's own pull requests. A fork can open one with the same head
+            # branch name, and that one must never stand in for this branch's.
             pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$REF_NAME" --state open \
-              --json title,baseRefName,headRefOid,author --jq '.[0] // empty')
+              --json title,baseRefName,headRefOid,author,isCrossRepository \
+              --jq '[.[] | select(.isCrossRepository | not)] | .[0] // empty')
             if [ -z "$pr" ]; then
               echo "No open pull request for $REF_NAME: nothing to check."
               exit 0
