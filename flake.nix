@@ -130,6 +130,8 @@
             src = self;
             tools = [ pkgs.gitleaks ];
           } "gitleaks dir --no-banner --redact --config .gitleaks.toml .";
+          server-firewall = import ./tests/server-firewall.nix { inherit pkgs checks; };
+          server-log = import ./tests/server-log.nix { inherit pkgs checks; };
           server-vm = import ./tests/server-vm.nix { inherit pkgs checks; };
           # Samba's Python bindings come from the Samba build, which is Linux only.
           ty = import ./tests/ty.nix { inherit pkgs checks; };

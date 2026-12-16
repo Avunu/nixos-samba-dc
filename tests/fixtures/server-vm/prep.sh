@@ -3,11 +3,17 @@
 # appnet0 carries a node-specific address, which Samba must not advertise. The certificates
 # are a test root, an intermediate and two leaves: v1 is installed, and v2 is kept for the
 # renewal test. The passwords are test values, in files that only root can read.
+#
+# The two-node tests put the DC's address on eth1, where the client can reach it, and then
+# no dummy is needed. Without that address, the DC's dummy interface is created as before.
 umask 077
 
-ip link add ipa0 type dummy
-ip addr add 198.51.100.10/32 dev ipa0
-ip link set ipa0 up
+addresses=$(ip -4 -o addr show)
+if ! grep -q ' 198\.51\.100\.10/' <<<"$addresses"; then
+  ip link add ipa0 type dummy
+  ip addr add 198.51.100.10/32 dev ipa0
+  ip link set ipa0 up
+fi
 ip link add appnet0 type dummy
 ip addr add 203.0.113.10/24 dev appnet0
 ip link set appnet0 up
