@@ -2,8 +2,8 @@
 title: Smart cards and web sign-in
 description: Sign users in with a YubiKey or other PIV card, on their machines over Kerberos and on the web through authentik, with no password.
 order: 3
-tags: [pkinit, smart-card, yubikey, authentik, kerberos, spnego, passkeys]
-updated: 2026-12-16
+tags: [pkinit, smart-card, yubikey, authentik, kerberos, spnego, passkeys, sssd, domain-join]
+updated: 2026-12-17
 ---
 
 With smart cards, a user's credential is a certificate on a PIV card such as a YubiKey, unlocked by its PIN. The account has no password. Three pieces carry that credential to everything the user signs in to:
@@ -11,7 +11,7 @@ With smart cards, a user's credential is a certificate on a PIV card such as a Y
 | Piece | Module | What it does |
 | --- | --- | --- |
 | PKINIT on the DC | `nixosModules.server`, `pkinit` | The KDC issues a Kerberos ticket to whoever proves they hold a declared certificate. |
-| The client | `nixosModules.client` | `kinit <login>` reads the card over PC/SC and PKCS#11 and asks for its PIN. Browsers may send the ticket to authentik. |
+| The client | `nixosModules.client` | `kinit <login>` reads the card over PC/SC and PKCS#11 and asks for its PIN. Browsers may send the ticket to authentik. With `join`, the machine joins the domain and users sign in to it with the card. |
 | authentik | `nixosModules.authentik` with authentik-nix | Web sign-in: the browser's Kerberos ticket (SPNEGO), or a passkey on the same YubiKey for devices that have no ticket. |
 
 ```text
@@ -121,14 +121,62 @@ klist              # krbtgt/AD.EXAMPLE.COM@AD.EXAMPLE.COM
 
 Firefox and Chromium then send the ticket to `auth.example.com`, and the Kerberos button signs the user in with no prompt.
 
+### Joining the domain
+
+With `join`, the directory's users sign in to the machine itself. SSSD looks them up (uid, groups, home, shell), and the sign-in prompt asks for the card's PIN:
+
+```nix
+services.samba-dc.client.join = {
+  enable = true;
+  domainController = "dc1.ad.example.com"; # or null to find it in DNS
+  allowGroups = [ "staff" ]; # or [ ] for every user of the domain
+  pamServices = [ "login" "sddm" ]; # where domain users sign in
+};
+```
+
+A machine joins once, with a user's own card. On the DC, let a group's members add machines:
+
+```nix
+services.samba-dc.server.joinRight.groups = [ "Domain Users" ];
+```
+
+Then, on the machine, as root:
+
+```sh
+samba-dc-join alice   # asks for alice's PIN, creates the computer account, writes /etc/krb5.keytab
+```
+
+alice owns the new computer account. SSSD starts once `/etc/krb5.keytab` exists, and then rotates the machine's password itself.
+
+Windows lets any user add ten machines. Samba does not enforce that quota: without `joinRight`, only administrators can add machines, and with it, a member may add any number. Taking a group off the list does not revoke the right; remove it with `samba-tool dsacl delete`.
+
+How a card sign-in works: `pam_sss` sees the card and asks for its PIN. SSSD checks the certificate against `smartCard.caFile` (or `smartCard.userCaFile`) and finds the user whose `altSecurityIdentities` names it. It then gets a ticket over PKINIT, and the KDC checks the mapping and the CRL again. Without a card, the password prompt follows as before; a card with a wrong PIN ends the attempt. The first sign-in creates the home directory.
+
+The directory's default shell, `/bin/bash`, is not where NixOS keeps bash, so SSSD uses `/run/current-system/sw/bin/bash` for any shell the machine does not list.
+
+### greetd and lock screens
+
+NixOS's greetd service runs `login`'s PAM stack, so the default `pamServices = [ "login" ]` covers it: no entry is needed. SSSD lets a service use the card only if the service is on its list, and greetd is not on SSSD's default list. With `services.greetd.enable`, the module adds it.
+
+A greeter relays PAM's prompts. With a card in the reader, the first prompt is a secret one, "PIN for …", and the greeter answers it with what was typed in its password field, so the PIN goes there. Without a card, the password prompt follows as before. Checked against two greeters' sources:
+
+- `noctalia-greeter` answers the first secret prompt with the typed text, and shows PAM's info messages. It has no field for a user name: it lists users from AccountsService, which knows a domain user once they have signed in on the machine, and from the local user list, where SSSD does not list domain users. Set its `[user].default`, or `--user` on greetd's command line, to show a domain user before their first sign-in.
+- The DMS greeter has a user-name field, and answers each prompt with the typed text.
+
+A lock screen that runs `login`'s stack, as Noctalia's does by default, asks for the card in the same way. It runs as the signed-in user, which the `pcscd` polkit rule below lets reach the reader.
+
+A typed password with a card in the reader counts as a wrong PIN. A YubiKey's PIV PIN locks after three wrong tries and needs the PUK to unlock.
+
 ## Tested
 
 - `server-authentik` (VM): the DC exports the keytab with AES keys only, and authentik applies the blueprint. The LDAP source syncs a user, a disabled user (inactive) and a group, and not the Administrator. A user with a ticket from its certificate signs in over SPNEGO. With no ticket the answer is 401, and a principal with no authentik user gets no session.
 - `client-smartcard` (VM): with SoftHSM standing in for the card, `kinit testuser` with the PIN alone gives a ticket, and a wrong PIN gives none. `/etc/krb5.conf` and Chromium's policy say what they should.
+- `client-join` (VM): the DC grants a declared group the right to add machines. A member joins a machine with the PIN alone. SSSD resolves the user, its group, its home and its shell, and its mapping rule gives the DC's `altSecurityIdentities` value. The user signs in at the console with the card's PIN and gets a home directory and a ticket; a wrong PIN is refused. A scripted greeter speaks greetd's protocol as a graphical one does: greetd relays a secret "PIN" prompt, and the session it starts has a ticket.
 - `authentik-assertions` (evaluation): the module's rules and its unit wiring.
 
 ## Not tested, and not built
 
-- Not tested: a passkey sign-in, which needs a browser and an authenticator; a physical card and `pcscd`; a real browser's Negotiate.
-- Not built: joining the client to the domain, SSSD, and signing in to the desktop with the card. The client module covers Kerberos and the browser only, and a user must already exist on the machine.
+- Not tested: a passkey sign-in, which needs a browser and an authenticator; a physical card and `pcscd`; a real browser's Negotiate; a graphical greeter's or a lock screen's screen. The console and greetd's protocol are tested.
+- With polkit on, `pcscd` lets only active sessions reach the reader, and SSSD reads the card before the session exists. The client module adds a polkit rule that lets any local process reach the reader; the card still needs its PIN. It is not tested, because SoftHSM stands in for the card.
+- Not built: signing in with the card and no user name (the display manager picks the user from the card), and sign-in while the DC is unreachable (`cache_credentials` is off, so the KDC checks the card at every sign-in).
 - authentik's Kerberos source is marked preview upstream. The blueprint is written for the authentik version authentik-nix pins (2026.8 when this was written).

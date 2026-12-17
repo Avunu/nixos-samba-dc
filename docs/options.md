@@ -57,6 +57,12 @@ The server's options are under `services.samba-dc.server`; the authentik and cli
 | `resetRight.bindAccount` | `"svc-authelia"` | The bind account that holds the right. |
 | `resetRight.bindPasswordFile` | `null` | A file holding the bind account's password. Required when `scopeDn` is set. |
 
+## Join right
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `joinRight.groups` | `[ ]` | Groups whose members may join machines with their own credentials (`samba-dc-join`): each may create computer accounts in `CN=Computers`. Samba does not enforce Windows' ten-machine quota. Removing a group does not revoke the right. Applied by `samba-dc-join-right`, after the reconciler. |
+
 ## PKINIT
 
 PKINIT is the smart-card sign-in over Kerberos. With `pkinit.enable` off, none of these options is rendered or checked, and the DC is the same as without them. The realm is `domain.realm`: there is no separate realm option.
@@ -142,9 +148,12 @@ Under `services.samba-dc.client`.
 | `smartCard.enable` | `false` | Run `pcscd`, install OpenSC, and make the card the default PKINIT identity, so `kinit <login>` asks for its PIN. |
 | `smartCard.caFile` | `null` | The CA that signs the KDC's certificate. Required with `smartCard.enable`. Public, so a store path is fine. |
 | `smartCard.pkcs11Module` | OpenSC's `opensc-pkcs11.so` | The PKCS#11 module that reads the card. |
+| `smartCard.userCaFile` | `null` | The CA that signs users' card certificates, which SSSD checks a card against at sign-in. `null`: `smartCard.caFile`. |
 | `browser.negotiateHosts` | `[ ]` | Hosts that Firefox and Chromium may send a ticket to, each mapped to the realm in `krb5.conf`. The policy applies where the browser is enabled. |
-
-The client does not join the domain or sign users in to the desktop with the card.
+| `join.enable` | `false` | Join the domain and let its users sign in: SSSD (AD provider) for users and groups, PAM with the card first under `smartCard.enable`, and the `samba-dc-join` command. SSSD starts once `/etc/krb5.keytab` exists. |
+| `join.domainController` | `null` | The DC's host name, as its `ldap/` principal names it. `null`: found in DNS. |
+| `join.allowGroups` | `[ ]` | Groups whose members may sign in here. Empty: every user of the domain. |
+| `join.pamServices` | `[ "login" ]` | The PAM services where domain users sign in. Each creates the home directory at first sign-in and, with a card, asks for it first. greetd runs `login`'s stack and needs no entry; with `services.greetd.enable`, SSSD lets it use the card. Add a display manager with its own stack, such as `sddm`. |
 
 ## Removed
 

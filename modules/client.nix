@@ -8,8 +8,15 @@
 # the card as the default PKINIT identity, so `kinit <login>` asks for the card's PIN. It runs
 # pcscd, and it tells Firefox and Chromium which hosts may receive a ticket.
 #
-# Not built: the domain join, SSSD, and PAM sign-in with the card. A user here is not looked up
-# in the directory, and the desktop sign-in does not use the card.
+# With join.enable the host joins the domain and its users sign in here:
+#
+#   samba-dc-join <user>: kinit as that user (card PIN or password) -> adcli join -> /etc/krb5.keytab
+#   SSSD (AD provider, the computer account's keytab) -> users and groups (NSS), sign-in (PAM)
+#   console sign-in: pam_sss asks for the card's PIN -> SSSD maps the certificate to the user by
+#   altSecurityIdentities -> PKINIT with the KDC -> a ticket for the session
+#
+# The join uses the user's own credentials: the server's joinRight.groups grants the right to
+# create computer accounts. SSSD starts once /etc/krb5.keytab exists.
 {
   config,
   lib,
@@ -19,7 +26,59 @@
 let
   cfg = config.services.samba-dc.client;
   realm = lib.toUpper cfg.realm;
+  domain = lib.toLower cfg.realm;
   hosts = cfg.browser.negotiateHosts;
+  inherit (cfg) join;
+  card = cfg.smartCard.enable;
+  pamSss = "${pkgs.sssd}/lib/security/pam_sss.so";
+  # The services SSSD lets use the card. greetd runs login's stack, so login's rules serve it,
+  # but SSSD checks the name the stack was started under.
+  cardServices = lib.unique (join.pamServices ++ lib.optional config.services.greetd.enable "greetd");
+  # sssd.conf section names.
+  domainSection = "domain/${domain}";
+  certmapSection = "certmap/${domain}/samba-dc";
+  hostFqdn = "${config.networking.hostName}.${
+    if config.networking.domain != null then config.networking.domain else domain
+  }";
+
+  # Join with a user's own ticket: kinit asks for the card's PIN (or the password), then adcli
+  # creates the computer account, owned by that user, and writes /etc/krb5.keytab.
+  joinCommand = pkgs.writeShellApplication {
+    name = "samba-dc-join";
+    runtimeInputs = [
+      config.security.krb5.package
+      config.systemd.package
+      pkgs.adcli
+      pkgs.coreutils
+    ];
+    text = ''
+      if [ "$(id -u)" != 0 ]; then
+        echo "samba-dc-join: run it as root" >&2
+        exit 1
+      fi
+      if [ $# -ne 1 ]; then
+        echo "usage: samba-dc-join USER   (a user of ${realm} who may join machines)" >&2
+        exit 2
+      fi
+      dir=$(mktemp -d)
+      trap 'rm -rf "$dir"' EXIT
+      export KRB5CCNAME="FILE:$dir/ccache"
+      kinit "$1@${realm}"
+      args=(
+        --domain=${domain}
+        --domain-realm=${realm}
+        --host-fqdn=${hostFqdn}
+        --login-ccache="$KRB5CCNAME"
+        --verbose
+      )
+      ${lib.optionalString (
+        join.domainController != null
+      ) "args+=(--domain-controller=${join.domainController})"}
+      adcli join "''${args[@]}"
+      systemctl restart sssd.service
+      echo "samba-dc-join: joined ${domain} as ${hostFqdn}"
+    '';
+  };
 in
 {
   config = lib.mkIf cfg.enable {
@@ -30,7 +89,18 @@ in
       }
     ];
 
-    environment.systemPackages = lib.optional cfg.smartCard.enable pkgs.opensc;
+    environment = {
+      # SSSD's p11_child finds the card's module through p11-kit.
+      etc."pkcs11/modules/samba-dc-card.module" = lib.mkIf (join.enable && card) {
+        text = "module: ${cfg.smartCard.pkcs11Module}\n";
+      };
+      systemPackages =
+        lib.optional card pkgs.opensc
+        ++ lib.optionals join.enable [
+          joinCommand
+          pkgs.adcli
+        ];
+    };
 
     programs = lib.mkIf (hosts != [ ]) {
       # The policies take effect where the browser is enabled; this module enables neither.
@@ -63,7 +133,100 @@ in
       };
     };
 
-    services.pcscd.enable = lib.mkIf cfg.smartCard.enable true;
+    security.pam = lib.mkIf join.enable {
+      # SSSD gets the ticket at sign-in; pam_krb5 would ask a second time.
+      krb5.enable = lib.mkDefault false;
+      services = lib.genAttrs join.pamServices (service: {
+        makeHomeDir = true;
+        # The card is tried first. Without a card (authinfo_unavail), or for a user SSSD does not
+        # know, the password rules follow; a card with a wrong PIN ends the attempt.
+        # A service without NixOS's default rules (greetd's, which runs login's stack) gets none.
+        rules.auth.samba-dc-card =
+          lib.mkIf (card && config.security.pam.services.${service}.useDefaultRules)
+            {
+              control = "[success=done authinfo_unavail=ignore user_unknown=ignore ignore=ignore default=die]";
+              modulePath = pamSss;
+              order =
+                let
+                  auth = config.security.pam.services.${service}.rules.auth;
+                in
+                (if auth ? unix-early then auth.unix-early.order else auth.unix.order) - 10;
+              settings.try_cert_auth = true;
+            };
+      });
+    };
+
+    # SSSD reads the card at sign-in from krb5_child, which runs as the user signing in but in no
+    # session yet. pcsc-lite's polkit policy lets only active sessions reach the reader, so the
+    # sign-in would be refused; this rule lets any local process reach it. The card still needs
+    # its PIN. Only in effect where polkit is enabled.
+    security.polkit.extraConfig = lib.mkIf (join.enable && card) ''
+      polkit.addRule(function (action, subject) {
+        if (action.id == "org.debian.pcsc-lite.access_pcsc" ||
+            action.id == "org.debian.pcsc-lite.access_card") {
+          return polkit.Result.YES;
+        }
+      });
+    '';
+
+    services.pcscd.enable = lib.mkIf card true;
+
+    services.sssd = lib.mkIf join.enable {
+      enable = true;
+      settings = {
+        # The directory's default shell, /bin/bash, is not where NixOS keeps bash.
+        nss = {
+          allowed_shells = "*";
+          shell_fallback = "/run/current-system/sw/bin/bash";
+        };
+        pam = lib.optionalAttrs card {
+          pam_cert_auth = true;
+          pam_cert_db_path = "${
+            if cfg.smartCard.userCaFile != null then cfg.smartCard.userCaFile else cfg.smartCard.caFile
+          }";
+          pam_p11_allowed_services = lib.concatMapStringsSep ", " (s: "+${s}") cardServices;
+        };
+        sssd = {
+          domains = domain;
+          services = "nss, pam";
+        };
+      }
+      // lib.listToAttrs [
+        (lib.nameValuePair domainSection (
+          {
+            access_provider = if join.allowGroups == [ ] then "permit" else "simple";
+            ad_domain = domain;
+            cache_credentials = false;
+            # The DC's DNS is not assumed to be the host's.
+            dyndns_update = false;
+            fallback_homedir = "/home/%u";
+            id_provider = "ad";
+            krb5_realm = realm;
+            # The DC assigns uidNumber and gidNumber; they are used as they are.
+            ldap_id_mapping = false;
+            use_fully_qualified_names = false;
+          }
+          // lib.optionalAttrs (join.domainController != null) { ad_server = join.domainController; }
+          // lib.optionalAttrs (join.allowGroups != [ ]) {
+            simple_allow_groups = lib.concatStringsSep ", " join.allowGroups;
+          }
+        ))
+      ]
+      // lib.optionalAttrs card (
+        lib.listToAttrs [
+          # The reconciler pins each user's certificate as X509:<I>issuer<SR>serial: the issuer's
+          # RDNs in DER order, and the serial's bytes reversed, in upper-case hex. The serial
+          # templates need the LDAPU1 rule syntax.
+          (lib.nameValuePair certmapSection {
+            maprule = "LDAPU1:(altSecurityIdentities=X509:<I>{issuer_dn!ad_x500}<SR>{serial_number!hex_ur})";
+            matchrule = "<KU>digitalSignature<EKU>clientAuth";
+          })
+        ]
+      );
+    };
+
+    # Before the join there is no keytab, and SSSD's AD provider cannot start.
+    systemd.services.sssd.unitConfig.ConditionPathExists = lib.mkIf join.enable "/etc/krb5.keytab";
   };
 
   options.services.samba-dc.client = {
@@ -77,6 +240,35 @@ in
       default = false;
       description = "Configure Kerberos for the DC's realm on this host, with a smart card when smartCard.enable is on.";
       type = lib.types.bool;
+    };
+    join = {
+      allowGroups = lib.mkOption {
+        default = [ ];
+        description = "The directory groups whose members may sign in here. Empty: every user of the domain.";
+        example = [ "staff" ];
+        type = lib.types.listOf lib.types.str;
+      };
+      domainController = lib.mkOption {
+        default = null;
+        description = "The DC's host name, as its certificate and its ldap/ principal name it. Null: found in DNS (the domain's SRV records).";
+        example = "dc1.ad.example.com";
+        type = lib.types.nullOr (lib.types.strMatching "[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+");
+      };
+      enable = lib.mkOption {
+        default = false;
+        description = "Join the domain, and let its users sign in here: SSSD looks them up, and with smartCard.enable they sign in with the card's PIN. Join once, as root, with `samba-dc-join <user>`, as a member of one of the server's joinRight.groups.";
+        type = lib.types.bool;
+      };
+      pamServices = lib.mkOption {
+        default = [ "login" ];
+        description = "The PAM services where users of the domain sign in. Each creates the home directory at first sign-in, and with smartCard.enable asks for the card first. A lock screen that uses login's stack is covered by login. greetd runs login's stack, so it needs no entry: with services.greetd on, SSSD lets it use the card. Add a display manager with its own stack, such as sddm or lightdm.";
+        example = [
+          "login"
+          "sshd"
+          "sddm"
+        ];
+        type = lib.types.listOf lib.types.str;
+      };
     };
     kdcs = lib.mkOption {
       default = [ ];
@@ -105,6 +297,11 @@ in
         defaultText = lib.literalExpression ''"''${pkgs.opensc}/lib/opensc-pkcs11.so"'';
         description = "The PKCS#11 module that reads the card. OpenSC's reads a YubiKey's PIV application; Yubico's libykcs11 is the alternative.";
         type = lib.types.str;
+      };
+      userCaFile = lib.mkOption {
+        default = null;
+        description = "The PEM CA certificate that signs the users' card certificates, which SSSD checks a card against at sign-in (join.enable). Null: caFile, when one CA signs both.";
+        type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
       };
     };
   };

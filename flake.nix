@@ -133,6 +133,7 @@
             inherit pkgs checks;
           };
           # The client module: kinit with a PKCS#11 token (SoftHSM for the card) against a PKINIT DC.
+          client-join = import ./tests/client-join.nix { inherit pkgs checks; };
           client-smartcard = import ./tests/client-smartcard.nix { inherit pkgs checks; };
           # The NixOS evaluation the server module needs: it is Linux only, and a darwin
           # evaluation of the NixOS options fails on packages that do not build there.
