@@ -9,8 +9,9 @@ description = "Makes a running Samba AD domain controller match the declared nix
 readme = "README.md"
 # Samba's own Python (3.14 in nixpkgs) runs this code. Nothing newer than 3.11 is used.
 requires-python = ">=3.11"
-# No PyPI dependencies. Samba's Python bindings, ldb and the libraries they need come from
-# the Samba build that the DC runs.
+# No PyPI dependencies are declared. Samba's Python bindings, ldb and the libraries they need come
+# from the Samba build that the DC runs. The one library beyond them is cryptography, which
+# certificate.py imports only when a user names a certificate; lib/reconciler.nix provides it.
 dependencies = []
 
 [project.scripts]

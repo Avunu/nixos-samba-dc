@@ -2,6 +2,7 @@
 # at the same paths flake.nix's nixosModules outputs use.
 _: {
   flake.nixosModules = {
+    authentik = ./authentik.nix;
     client = ./client.nix;
     default = ./default.nix;
     server = ./server.nix;

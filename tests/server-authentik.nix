@@ -1,0 +1,312 @@
+# authentik on the DC's host (nixosModules.authentik with nix-community/authentik-nix), signed in
+# to over Kerberos by a smart-card user. The DC makes the test PKI at boot, as server-pkinit does
+# (fixtures/server-pkinit/pki.sh), and the client gets testuser's certificate and key through the
+# test driver.
+#
+# What the test checks, in order:
+#   - the DC exports a keytab for HTTP/auth.example.com, mode 0600 root, with AES keys only, and
+#     the SPN sits on svc-authentik-http;
+#   - authentik applies the blueprint: both sources, the sign-in flow on the default brand, and
+#     the passkey stage on its identification stage;
+#   - the LDAP source syncs testuser and the staff group, and syncs revokeduser (disabled in the
+#     declaration) as an inactive user. Administrator, which has no uidNumber, is not synced;
+#   - testuser, with a PKINIT ticket from its certificate, signs in over SPNEGO and is testuser;
+#   - with no ticket, SPNEGO answers 401; with the Administrator's ticket (no such authentik user,
+#     and no enrollment flow), no session is made.
+# Passkey sign-in needs a browser and an authenticator, and is not run here.
+# checks.nixosTest "server-authentik" gives the check vm-test-run-nixos-samba-dc-server-authentik.
+{
+  authentik-nix,
+  checks,
+  pkgs,
+}:
+let
+  pair = import ./server-pair.nix { inherit pkgs; };
+
+  pki = pkgs.writeShellApplication {
+    name = "samba-test-pki";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.openssl
+    ];
+    text = builtins.readFile ./fixtures/server-pkinit/pki.sh;
+  };
+
+  # A test value, not a secret: the token lets the test script read authentik's API.
+  token = "samba-dc-test-bootstrap-token-2026";
+in
+checks.nixosTest "server-authentik" {
+  nodes = {
+    client = {
+      # Heimdal's kinit for the certificate (MIT's prompts for a password first), and curl, built
+      # with MIT's GSS-API, for SPNEGO. MIT reads the Heimdal credential cache.
+      environment = {
+        etc."samba-test/krb5-pkinit.conf".text = ''
+          [libdefaults]
+            default_realm = AD.EXAMPLE.COM
+            dns_canonicalize_hostname = false
+            dns_lookup_kdc = false
+            dns_lookup_realm = false
+            rdns = false
+          [realms]
+            AD.EXAMPLE.COM = {
+              kdc = ${pair.dcAddress}
+              pkinit_anchors = FILE:/run/samba-test-client/root.pem
+            }
+          [domain_realm]
+            auth.example.com = AD.EXAMPLE.COM
+        '';
+        systemPackages = [
+          pkgs.curl
+          pkgs.jq
+        ];
+      };
+      imports = [ pair.client ];
+      networking.hosts.${pair.dcAddress} = [ "auth.example.com" ];
+    };
+    dc =
+      { lib, ... }:
+      {
+        environment.systemPackages = [
+          pkgs.jq
+          pki
+        ];
+        imports = [
+          ../modules/authentik.nix
+          authentik-nix.nixosModules.default
+          pair.dc
+        ];
+        networking = {
+          firewall.enable = false;
+          hosts.${pair.dcAddress} = [ "dc1.ad.example.com" ];
+        };
+        services = {
+          authentik = {
+            enable = true;
+            environmentFile = "/run/authentik-test/env";
+            settings = {
+              disable_startup_analytics = true;
+              disable_update_check = true;
+              error_reporting.enabled = false;
+            };
+          };
+          samba-dc = {
+            # The test root signs the DC's LDAPS certificate, which names dc1.ad.example.com. The
+            # check matches DNS names only, so the URI names the DC by that name.
+            authentik.ldap = {
+              caFile = "/var/lib/samba-test/tls/root.pem";
+              uri = "ldaps://dc1.ad.example.com";
+            };
+            server = {
+              authentik = {
+                bindPasswordFile = "/var/lib/samba-test/bind-password";
+                enable = true;
+                hostName = "auth.example.com";
+              };
+              groups.staff = {
+                gidNumber = 10100;
+                members = [ "testuser" ];
+              };
+              pkinit = {
+                caFile = "/run/samba-test-pkinit/root.pem";
+                enable = true;
+                kdcCertificate = "/run/samba-test-pkinit/kdc.pem";
+                kdcKey = "/run/samba-test-pkinit/kdc.key";
+              };
+              reconcile.enable = lib.mkForce true;
+              users = {
+                revokeduser = {
+                  certificateFile = "/run/samba-test-pkinit/revokeduser.pem";
+                  disabled = true;
+                  gidNumber = 10002;
+                  mail = "revokeduser@example.com";
+                  uidNumber = 10002;
+                };
+                testuser = {
+                  certificateFile = "/run/samba-test-pkinit/testuser.pem";
+                  gidNumber = 10001;
+                  mail = "testuser@example.com";
+                  uidNumber = 10001;
+                };
+              };
+            };
+          };
+        };
+        systemd.services = {
+          # authentik's secret key and the test's API token, written at boot outside the store.
+          authentik-test-env = {
+            before = [
+              "authentik-migrate.service"
+              "authentik-worker.service"
+              "authentik.service"
+            ];
+            description = "Test-only authentik environment file";
+            requiredBy = [ "authentik-migrate.service" ];
+            script = ''
+              install -d -m 0700 /run/authentik-test
+              umask 077
+              {
+                printf 'AUTHENTIK_SECRET_KEY=%s\n' "$(head -c 48 /dev/urandom | base64 -w0)"
+                printf 'AUTHENTIK_BOOTSTRAP_TOKEN=%s\n' '${token}'
+              } > /run/authentik-test/env
+            '';
+            serviceConfig = {
+              RemainAfterExit = true;
+              Type = "oneshot";
+            };
+          };
+          samba-test-pki = {
+            before = [ "samba-dc.service" ];
+            description = "Test-only PKI: a root CA, the KDC and user certificates";
+            requiredBy = [ "samba-dc.service" ];
+            serviceConfig = {
+              ExecStart = "${pki}/bin/samba-test-pki init";
+              RemainAfterExit = true;
+              Type = "oneshot";
+            };
+            wantedBy = [ "multi-user.target" ];
+          };
+        };
+        # Samba, PostgreSQL, and authentik's server and worker.
+        virtualisation = {
+          cores = lib.mkForce 4;
+          diskSize = lib.mkForce 8192;
+          memorySize = lib.mkForce 6144;
+        };
+      };
+  };
+  testScript = ''
+    import json
+    import urllib.parse
+
+    PKI = "/run/samba-test-pkinit"
+    CLIENT = "/run/samba-test-client"
+    REALM = "AD.EXAMPLE.COM"
+    KRB5 = "KRB5_CONFIG=/etc/samba-test/krb5-pkinit.conf"
+    KEYTAB = "/var/lib/samba/private/authentik/http.keytab"
+    BASE = "http://auth.example.com:9000"
+    API = "http://127.0.0.1:9000/api/v3"
+    TOKEN = "${token}"
+
+    start_all()
+    dc.wait_for_unit("samba-dc.service")
+    dc.wait_for_unit("samba-dc-configure.service")
+    dc.wait_until_succeeds('test "$(systemctl show -p ExecMainExitTimestampMonotonic --value samba-dc-reconcile.service)" -gt 0')
+    result = dc.succeed("systemctl show -p Result --value samba-dc-reconcile.service").strip()
+    assert result == "success", f"the reconciler did not succeed: {result}"
+
+    with subtest("the DC exports the HTTP keytab, AES only"):
+        dc.succeed(f"test \"$(stat -c '%a %U' {KEYTAB})\" = '600 root'")
+        keys = dc.succeed(f"${pkgs.krb5}/bin/klist -k -e {KEYTAB}")
+        assert f"HTTP/auth.example.com@{REALM}" in keys, keys
+        assert "aes256-cts" in keys, keys
+        assert "arcfour" not in keys and "rc4" not in keys.lower(), keys
+        dc.succeed("samba-tool spn list svc-authentik-http | grep -F 'HTTP/auth.example.com'")
+        # A second run changes nothing it should not: the keytab is exported again and still valid.
+        dc.succeed("systemctl restart samba-dc-configure.service")
+        dc.succeed(f"${pkgs.krb5}/bin/klist -k {KEYTAB} | grep -F 'HTTP/auth.example.com@{REALM}'")
+
+    def api(path):
+        return json.loads(dc.succeed(f"curl -sf -H 'Authorization: Bearer {TOKEN}' '{API}{path}'"))
+
+    def api_ready(path, test):
+        dc.wait_until_succeeds(
+            f"curl -sf -H 'Authorization: Bearer {TOKEN}' '{API}{path}' | jq -e '{test}'",
+            timeout=900,
+        )
+
+    dc.wait_for_unit("authentik.service")
+    dc.wait_for_unit("authentik-worker.service")
+    dc.wait_for_open_port(9000)
+
+    with subtest("authentik applies the blueprint"):
+        api_ready("/sources/kerberos/samba-dc-kerberos/", ".realm == \"AD.EXAMPLE.COM\"")
+        api_ready("/sources/ldap/samba-dc-ldap/", ".slug == \"samba-dc-ldap\"")
+        flow = api("/flows/instances/samba-dc-authentication/")
+        api_ready("/core/brands/?domain=authentik-default", f".results[0].flow_authentication == \"{flow['pk']}\"")
+        stage = api("/stages/identification/?name=samba-dc-identification")["results"][0]
+        assert stage["webauthn_stage"] is not None, stage
+        assert len(stage["sources"]) == 1, stage
+        setup = api("/stages/authenticator/webauthn/?name=samba-dc-passkey-setup")["results"][0]
+        assert setup["resident_key_requirement"] == "required", setup
+        assert setup["user_verification"] == "required", setup
+        blueprints = api("/managed/blueprints/?search=nixos-samba-dc")["results"]
+        assert blueprints and all(b["status"] == "successful" for b in blueprints), blueprints
+
+    with subtest("the LDAP source syncs the declared users and groups"):
+        api_ready("/core/users/?username=testuser", ".results | length == 1")
+        api_ready("/core/users/?username=revokeduser", ".results | length == 1")
+        testuser = api("/core/users/?username=testuser")["results"][0]
+        assert testuser["is_active"], testuser
+        assert testuser["email"] == "testuser@example.com", testuser
+        revoked = api("/core/users/?username=revokeduser")["results"][0]
+        assert not revoked["is_active"], f"a disabled account was synced as active: {revoked}"
+        assert api("/core/users/?username=Administrator")["results"] == [], "Administrator was synced"
+        api_ready("/core/groups/?name=staff", ".results | length == 1")
+        staff = api("/core/groups/?name=staff&include_users=true")["results"][0]
+        assert [u["username"] for u in staff["users_obj"]] == ["testuser"], staff
+
+    # The client's root CA and testuser's certificate and key, through the test driver.
+    def copy_to_client(name, mode="0600"):
+        client.succeed(f"mkdir -p {CLIENT}")
+        client.succeed(f"cat > {CLIENT}/{name} <<'PEM'\n" + dc.succeed(f"cat {PKI}/{name}") + "PEM\n")
+        client.succeed(f"chmod {mode} {CLIENT}/{name}")
+
+    copy_to_client("root.pem", "0644")
+    copy_to_client("testuser.pem")
+    copy_to_client("testuser.key")
+
+    def spnego_session(jar, ccache):
+        """Run the SPNEGO source and then the flow it hands over to, as the flow interface does.
+        Returns the HTTP status of the SPNEGO step and the user the session belongs to, or None."""
+        env = f"{KRB5} KRB5CCNAME={ccache}"
+        out = client.succeed(
+            f"{env} curl -s -L --negotiate -u : -c {jar} -b {jar} -o /dev/null "
+            f"-w '%{{http_code}} %{{url_effective}}' {BASE}/source/kerberos/samba-dc-kerberos/"
+        ).strip()
+        code, url = out.split(" ", 1)
+        if code != "200":
+            return code, None
+        parsed = urllib.parse.urlparse(url)
+        slug = parsed.path.rstrip("/").split("/")[-1]
+        query = urllib.parse.quote(parsed.query, safe="")
+        # The executor answers each stage with a challenge, and a redirect once the flow is done.
+        for _ in range(5):
+            out = client.succeed(
+                f"curl -s -c {jar} -b {jar} -o /tmp/step.json -w '%{{http_code}}' "
+                f"'{BASE}/api/v3/flows/executor/{slug}/?query={query}'"
+            ).strip()
+            if out == "302":
+                break
+            step = json.loads(client.succeed("cat /tmp/step.json"))
+            if step.get("component") == "xak-flow-redirect":
+                break
+            if step.get("component") in ("ak-stage-access-denied", "ak-stage-flow-error"):
+                return code, None
+        status, body = client.execute(f"curl -sf -b {jar} '{BASE}/api/v3/core/users/me/'")
+        if status != 0:
+            return code, None
+        return code, json.loads(body)["user"]["username"]
+
+    with subtest("testuser signs in over SPNEGO with a ticket from its certificate"):
+        client.succeed(
+            f"{KRB5} KRB5CCNAME=/tmp/krb5cc-testuser ${pkgs.heimdal}/bin/kinit "
+            f"--pk-user=FILE:{CLIENT}/testuser.pem,{CLIENT}/testuser.key testuser@{REALM} < /dev/null"
+        )
+        code, user = spnego_session("/tmp/jar-testuser", "/tmp/krb5cc-testuser")
+        assert code == "200", f"SPNEGO answered {code}"
+        assert user == "testuser", f"the session belongs to {user}"
+
+    with subtest("no ticket: SPNEGO answers 401"):
+        code, user = spnego_session("/tmp/jar-none", "/tmp/krb5cc-none")
+        assert code == "401" and user is None, (code, user)
+
+    with subtest("a principal with no authentik user gets no session"):
+        admin_password = dc.succeed("cat /var/lib/samba-test/admin-password").strip()
+        client.succeed(
+            f"printf '%s\\n' '{admin_password}' | {KRB5} KRB5CCNAME=/tmp/krb5cc-admin kinit administrator@{REALM}"
+        )
+        code, user = spnego_session("/tmp/jar-admin", "/tmp/krb5cc-admin")
+        assert user is None, f"the Administrator's principal got a session as {user}"
+  '';
+}

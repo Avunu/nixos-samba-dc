@@ -5,13 +5,16 @@ A Samba Active Directory domain controller, declared as NixOS modules: the domai
 **Documentation:** [docs.avunu.net/nixos-samba-dc/](https://docs.avunu.net/nixos-samba-dc/). The same pages are in [`docs/`](docs/README.md), so they also read on GitHub.
 
 > [!IMPORTANT]
-> nixos-samba-dc has no release yet. The domain controller (`nixosModules.server`) works and is tested in NixOS VMs. The client module and sign-in through Authelia are stubs: enabling either fails evaluation.
+> nixos-samba-dc has no release yet. The domain controller (`nixosModules.server`) works and is tested in NixOS VMs. The client module covers Kerberos with a smart card and the browser; it does not join a machine to the domain.
 
 ## What it provides
 
 -   **A domain controller**, `nixosModules.server`: Samba 4.25.3 with its internal DNS, provisioned once and bound to one address. Nothing in it names a node, so the state can move with its dataset.
 -   **Declared users and groups**: a reconciler that creates and updates POSIX accounts and groups to match the configuration, and never deletes.
 -   **TLS**: Let's Encrypt over Cloudflare DNS-01, reloaded into the running DC on renewal, or certificate files you supply. The DC refuses to start on a missing or mismatched key.
+-   **Smart-card sign-in (optional)**: PKINIT with declared user certificates, for YubiKeys and other PIV cards. Each user is pinned to one certificate and has no password; the DC checks its PKINIT files before it starts. See [Getting started](docs/getting-started.md#7-sign-in-with-smart-cards-optional).
+-   **Web sign-in through authentik (optional)**: `nixosModules.authentik` wires [authentik-nix](https://github.com/nix-community/authentik-nix) on the DC's host to the DC: LDAP sync, Kerberos (SPNEGO) sign-in from a smart-card ticket, and passkeys. See [Smart cards and web sign-in](docs/sign-in.md).
+-   **A smart-card client**, `nixosModules.client`: krb5.conf with PKINIT from a PIV card over PC/SC and PKCS#11, and browser Negotiate policies.
 -   **Policy as code**: the password and lockout policy, the staff OU, and a narrowly scoped password-reset right for a sign-in service, applied on every start.
 
 ## Quick start
@@ -48,6 +51,7 @@ The DC also needs a certificate before it starts. See [Getting started](docs/get
 | --- | --- |
 | set up a domain controller | [Getting started](docs/getting-started.md) |
 | add, change or disable accounts | [Users and groups](docs/users-and-groups.md) |
+| sign in with YubiKeys, on machines and on the web | [Smart cards and web sign-in](docs/sign-in.md) |
 | renew certificates, tune the policy or move the state | [Operations](docs/operations.md) |
 | look up an option | [Options](docs/options.md) |
 | work on nixos-samba-dc itself | [Repository layout](docs/layout.md) |

@@ -1,7 +1,7 @@
 # The reconciler's unit tests, tests/test_*.py, run with unittestCheckHook against the
 # package source. They cover the config contract, the planner over an
 # in-memory directory, and the command line's output. They need no DC and no Samba, so
-# this derivation does not depend on lib/samba.nix.
+# this derivation does not depend on lib/samba.nix. The certificate checks need cryptography.
 {
   pkgs,
   ...
@@ -27,7 +27,11 @@ python.pkgs.buildPythonPackage {
     description = "Unit tests for samba-dc-reconcile, without a domain controller";
     license = lib.licenses.mit;
   };
-  nativeCheckInputs = [ python.pkgs.unittestCheckHook ];
+  # cryptography builds the test certificates (test_certificate.py).
+  nativeCheckInputs = [
+    python.pkgs.cryptography
+    python.pkgs.unittestCheckHook
+  ];
   # The project's own name: the metadata check looks for the package under it.
   pname = "samba-dc-reconcile";
   postPatch = ''

@@ -28,12 +28,20 @@ MAIL_PATTERN = re.compile(r"[^@\s,;<>\"]+@[^@\s,;<>\"]+")
 SHELL_PATTERN = re.compile(r"/\S*")
 DC_BASE_PATTERN = re.compile(r"DC=[^,=\s]+(?:,DC=[^,=\s]+)*", re.IGNORECASE)
 OU_RDN_PATTERN = re.compile(r"OU=[^,=\s]+(?:,OU=[^,=\s]+)*", re.IGNORECASE)
+# A Kerberos realm: dot-separated labels, as Nix's domain.realm is written.
+REALM_PATTERN = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*")
+# An absolute path with no comma and no whitespace (the FILE: keystore splits on commas).
+PATH_PATTERN = re.compile(r"/[^,\s]+")
 
 # RFC 2307 ids are 32-bit. Zero is root's, so it is not offered to a user or a group.
 ID_MIN = 1
 ID_MAX = 4294967294
 
 TOP_FIELDS = frozenset({"schema", "baseDn", "usersOu", "groups", "users"})
+# Present only when services.samba-dc.server.pkinit.enable is on.
+TOP_OPTIONAL = frozenset({"pkinit"})
+PKINIT_FIELDS = frozenset({"realm"})
+PKINIT_OPTIONAL = frozenset({"revocationList"})
 GROUP_FIELDS = frozenset({"name", "description", "gidNumber", "members"})
 USER_FIELDS = frozenset(
     {
@@ -48,6 +56,8 @@ USER_FIELDS = frozenset(
         "disabled",
     }
 )
+# Present only for a user with a smart-card certificate (required when pkinit is on).
+USER_OPTIONAL = frozenset({"certificateFile"})
 
 
 class ConfigError(ValueError):
@@ -65,8 +75,18 @@ class Group:
 
 
 @dataclass(frozen=True)
+class Pkinit:
+    """The PKINIT settings. `realm` is domain.realm, which Nix derives; the UPN must name it.
+    `revocation_list` is the CRL the DC reads, or None when no CRL is configured."""
+
+    realm: str
+    revocation_list: str | None
+
+
+@dataclass(frozen=True)
 class User:
-    """A user in usersOu. `groups` are the group names this user declares."""
+    """A user in usersOu. `groups` are the group names this user declares. `certificate_file`
+    is the user's smart-card certificate, read by the reconciler on each run."""
 
     name: str
     display_name: str
@@ -77,16 +97,19 @@ class User:
     unix_home: str
     groups: tuple[str, ...]
     disabled: bool
+    certificate_file: str | None = None
 
 
 @dataclass(frozen=True)
 class Config:
-    """The validated declaration. Groups and users are sorted by name."""
+    """The validated declaration. Groups and users are sorted by name. `pkinit` is None when
+    PKINIT is off."""
 
     base_dn: str
     users_ou: str
     groups: tuple[Group, ...]
     users: tuple[User, ...]
+    pkinit: Pkinit | None = None
 
     def user_dn(self, name: str) -> str:
         """The DN a user is created under. Used only when the user does not exist yet."""
@@ -128,11 +151,12 @@ def load_config(path: Path) -> Config:
 
 def parse_config(data: object) -> Config:
     """Validate already-decoded JSON and return the declaration."""
-    top = _object(data, "config", TOP_FIELDS)
+    top = _object(data, "config", TOP_FIELDS, TOP_OPTIONAL)
     _integer(top["schema"], "schema", SCHEMA_VERSION, SCHEMA_VERSION)
     base_dn = _text(top["baseDn"], "baseDn", pattern=DC_BASE_PATTERN)
     users_ou = _text(top["usersOu"], "usersOu")
     _check_users_ou(users_ou, base_dn)
+    pkinit = _pkinit(top["pkinit"], "pkinit") if "pkinit" in top else None
 
     groups = [
         _group(item, f"groups[{index}]")
@@ -163,12 +187,22 @@ def parse_config(data: object) -> Config:
         for member in group.members:
             if member not in user_names:
                 raise ConfigError(f"group {group.name!r} has unknown member {member!r}")
+    for user in users:
+        if pkinit is None and user.certificate_file is not None:
+            raise ConfigError(
+                f"user {user.name!r} has a certificateFile, but pkinit is not set"
+            )
+        if pkinit is not None and user.certificate_file is None:
+            raise ConfigError(
+                f"user {user.name!r} needs a certificateFile while pkinit is set"
+            )
 
     return Config(
         base_dn=base_dn,
         users_ou=users_ou,
         groups=tuple(sorted(groups, key=lambda group: group.name)),
         users=tuple(sorted(users, key=lambda user: user.name)),
+        pkinit=pkinit,
     )
 
 
@@ -183,9 +217,27 @@ def _group(value: object, where: str) -> Group:
     )
 
 
+def _pkinit(value: object, where: str) -> Pkinit:
+    obj = _object(value, where, PKINIT_FIELDS, PKINIT_OPTIONAL)
+    revocation_list = None
+    if "revocationList" in obj:
+        revocation_list = _text(
+            obj["revocationList"], f"{where}.revocationList", pattern=PATH_PATTERN
+        )
+    return Pkinit(
+        realm=_text(obj["realm"], f"{where}.realm", pattern=REALM_PATTERN),
+        revocation_list=revocation_list,
+    )
+
+
 def _user(value: object, where: str) -> User:
-    obj = _object(value, where, USER_FIELDS)
+    obj = _object(value, where, USER_FIELDS, USER_OPTIONAL)
     name = _text(obj["name"], f"{where}.name", pattern=NAME_PATTERN)
+    certificate_file = None
+    if "certificateFile" in obj:
+        certificate_file = _text(
+            obj["certificateFile"], f"{where}.certificateFile", pattern=PATH_PATTERN
+        )
     return User(
         name=name,
         display_name=_text(obj["displayName"], f"{where}.displayName"),
@@ -198,6 +250,7 @@ def _user(value: object, where: str) -> User:
         unix_home=_text(obj["unixHome"], f"{where}.unixHome", pattern=SHELL_PATTERN),
         groups=tuple(sorted(_names(obj["groups"], f"{where}.groups"))),
         disabled=_boolean(obj["disabled"], f"{where}.disabled"),
+        certificate_file=certificate_file,
     )
 
 
@@ -219,14 +272,19 @@ def _object_without_duplicates(pairs: list[tuple[str, object]]) -> dict[str, obj
     return result
 
 
-def _object(value: object, where: str, fields: frozenset[str]) -> dict[str, object]:
+def _object(
+    value: object,
+    where: str,
+    fields: frozenset[str],
+    optional: frozenset[str] = frozenset(),
+) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ConfigError(f"{where} must be an object")
     keys = set(value)
     missing = sorted(fields - keys)
     if missing:
         raise ConfigError(f"{where} is missing {', '.join(missing)}")
-    unknown = sorted(keys - fields)
+    unknown = sorted(keys - fields - optional)
     if unknown:
         raise ConfigError(f"{where} has unknown field {', '.join(unknown)}")
     return value
