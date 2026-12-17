@@ -31,7 +31,7 @@ networking.interfaces.eth0.ipv4.addresses = [
 ];
 ```
 
-The module opens no firewall ports. Open the ones your clients use (DNS, Kerberos, LDAP, LDAPS, SMB and the RPC range) as Samba's [port usage](https://wiki.samba.org/index.php/Samba_AD_DC_Port_Usage) page lists them.
+At the default, `firewall.enable` is off and the module opens no firewall ports. Open TCP 88 (Kerberos) and TCP 636 (LDAPS) to `hostIp` yourself, along with the other ports your clients use: TCP and UDP 53 (DNS), TCP 389 (LDAP), TCP 445 (SMB) and the RPC range, as Samba's [port usage](https://wiki.samba.org/index.php/Samba_AD_DC_Port_Usage) page lists them. UDP 88 is left out on purpose: the module keeps it closed, and the project has not decided to open it. Or set `firewall.enable`: the module then opens TCP 88 and TCP 636 to `hostIp` with an nftables rule, and nothing else. The other ports stay yours to open. The option is host-wide: it also sets `networking.nftables.enable`, so the NixOS nftables service runs for the whole host, not only for that rule. `firewall.enable` needs `networking.firewall.enable`.
 
 ## 3. Write the admin password
 

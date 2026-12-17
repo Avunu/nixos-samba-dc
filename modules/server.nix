@@ -44,6 +44,19 @@ let
     "SMB_CONF_PATH=${smbConf}"
   ];
 
+  # Samba's log level string, as debug_parse_levels reads it (lib/util/debug.c): a general level,
+  # then class:level pairs. Samba also takes commas, tabs and class:level@file; this takes single
+  # spaces only, so that no newline can reach smb.conf.
+  logLevelPattern = "[0-9]+( [a-z][a-z0-9_]*:[0-9]+)*";
+
+  # The log level, and the logging backends, at the end of [global]. Samba first keeps the lines the
+  # log level allows for each class; syslog then takes those that are at level 9 or below, and
+  # systemd-journald keeps them. The file keeps only errors (file@0). Null renders nothing, so
+  # smb.conf is unchanged.
+  logLines = lib.optionalString (
+    cfg.logLevel != null
+  ) "\n  log level = ${cfg.logLevel}\n  logging = syslog@9 file@0";
+
   # The smb.conf the DC runs with. Samba reads the same file for samba-tool, smbcontrol
   # and provisioning (SMB_CONF_PATH). Provisioning writes no smb.conf of its own when this
   # one exists and is not empty.
@@ -66,7 +79,7 @@ let
       tls enabled = yes
       tls keyfile = ${tlsDir}/key.pem
       tls certfile = ${tlsDir}/cert.pem
-      tls cafile = ${tlsDir}/ca.pem
+      tls cafile = ${tlsDir}/ca.pem${logLines}
 
     [netlogon]
       path = ${cfg.stateDir}/sysvol/${dnsDomain}/scripts
@@ -541,12 +554,33 @@ in
         assertion = lib.all (group: lib.hasAttr group cfg.groups) (lib.concatMap (user: user.groups) users);
         message = "services.samba-dc.server.users.*.groups must name groups declared in groups";
       }
+      {
+        # The rule is in the nixos-fw table, which is not loaded with the firewall off.
+        assertion = !cfg.firewall.enable || config.networking.firewall.enable;
+        message = "services.samba-dc.server.firewall.enable needs networking.firewall.enable: with the firewall off, no port is filtered";
+      }
+      {
+        # Checks the final values, so that a mkForce that overrides either setting cannot drop the rule.
+        assertion =
+          !cfg.firewall.enable
+          || (config.networking.firewall.backend == "nftables" && config.networking.nftables.enable);
+        message = "services.samba-dc.server.firewall.enable needs networking.firewall.backend = \"nftables\" and networking.nftables.enable = true: another setting drops the rule";
+      }
     ];
 
     environment.etc."samba/smb.conf".source = smbConf;
     environment.etc."nixos-samba-dc/admin.json".source = adminConfig;
     environment.etc."nixos-samba-dc/reconcile.json".source = reconcileConfig;
     environment.systemPackages = [ cfg.package ];
+
+    # Accepts TCP 88 and 636 addressed to hostIp, and nothing else: no UDP 88, no LDAP, no SMB.
+    # nftables loads the rule into the nixos-fw table. networking.nftables.enable loads that table
+    # (and makes nftables the backend by default). The backend is pinned at normal priority, so an
+    # iptables backend set elsewhere is a conflict. A mkForce on either setting is not a conflict,
+    # so the assertions above reject it instead of dropping the rule.
+    networking.firewall.backend = lib.mkIf cfg.firewall.enable "nftables";
+    networking.firewall.extraInputRules = lib.mkIf cfg.firewall.enable "ip daddr ${cfg.hostIp} tcp dport { 88, 636 } accept";
+    networking.nftables.enable = lib.mkIf cfg.firewall.enable true;
 
     security.acme.acceptTerms = cfg.tls.acme.acceptTerms;
     security.acme.certs = lib.listToAttrs (
@@ -690,6 +724,13 @@ in
       description = "Run the nixos-samba-dc domain controller on this host.";
       type = lib.types.bool;
     };
+    firewall = {
+      enable = lib.mkOption {
+        default = false;
+        description = "Accept inbound TCP 88 (Kerberos) and TCP 636 (LDAPS) addressed to hostIp, as an nftables rule in the nixos-fw table. Nothing else is opened: no UDP 88, no LDAP on 389, no SMB on 445. This is host-wide: it selects the nftables firewall backend and sets networking.nftables.enable, so the NixOS nftables service runs for the whole host, not only for this rule. Needs networking.firewall.enable.";
+        type = lib.types.bool;
+      };
+    };
     groups = lib.mkOption {
       default = { };
       description = "POSIX groups, declared here. Each is created in CN=Users under the base DN.";
@@ -725,6 +766,12 @@ in
       default = "dc1";
       description = "The DC's host name, so dc1.<realm in lower case> is its DNS name.";
       type = lib.types.str;
+    };
+    logLevel = lib.mkOption {
+      default = null;
+      description = "Samba's log level, as smb.conf's log level takes it: a general level, then class:level pairs, for example \"0 auth_audit:2 kerberos:3\". Null leaves Samba's default. With a level set, the journal under the samba identifier gets each line the level allows, up to level 9, and /var/log/samba/log.samba keeps only errors. A failed sign-in is an auth_audit line at level 2, so the level must include auth_audit:2. The server-log check covers the example level only: it finds no password in the journal or the file at that level.";
+      example = "0 auth_audit:2 kerberos:3";
+      type = lib.types.nullOr (lib.types.strMatching logLevelPattern);
     };
     package = lib.mkOption {
       default = import ../lib/samba.nix { inherit pkgs; };

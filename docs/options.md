@@ -24,6 +24,8 @@ All options are under `services.samba-dc.server`. Options marked "fixed at provi
 | `stateDir` | `"/var/lib/samba"` | Where the DC keeps its database, sysvol and TLS files. |
 | `dns.backend` | `"SAMBA_INTERNAL"` | Samba's internal DNS server, the only backend offered. |
 | `package` | Samba 4.25.3 | The Samba build, with the DC and LDAP features. |
+| `logLevel` | `null` | Samba's log level: a general level, then `class:level` pairs, such as `"0 auth_audit:2 kerberos:3"`. `null` leaves Samba's default. With a level set, the journal under the `samba` identifier gets each line the level allows, up to level 9, and `/var/log/samba/log.samba` keeps only errors. A failed sign-in is an `auth_audit` line at level 2, with the account and the client's address, so the level must include `auth_audit:2`. The server-log check covers the example level only: it finds no password in the journal or the file at that level. |
+| `firewall.enable` | `false` | Accept inbound TCP 88 and TCP 636 addressed to `hostIp`, as an nftables rule in `networking.firewall.extraInputRules`. Nothing else is opened. This is host-wide: it selects the nftables firewall backend and sets `networking.nftables.enable`, so the NixOS nftables service runs for the whole host, not only for this rule. Needs `networking.firewall.enable`. |
 
 ## TLS
 
