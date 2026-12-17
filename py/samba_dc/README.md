@@ -29,7 +29,7 @@ One JSON object per change goes to stdout, with the keys `action`, `applied`, `a
 
 A new user gets a generated password (`secrets.token_urlsafe`, 32 characters). It is passed
 to `samdb.newuser` and discarded. Nobody holds it, and it never reaches the output or the
-log. The first password is set by the user through Authelia's reset flow.
+log. The first password is set on the DC or by a reset service; a smart-card user gets none.
 
 ## Transport
 

@@ -20,6 +20,8 @@ let
   netbiosHost = lib.toUpper cfg.hostName;
 
   tlsDir = "${cfg.stateDir}/private/tls";
+  # The HTTP service's keytab for authentik (authentik.keytabFile). Re-exported on every start.
+  authentikKeytab = "${cfg.stateDir}/private/authentik/http.keytab";
   ldapiPath = "${cfg.stateDir}/private/ldap_priv/ldapi";
 
   # A PKINIT file path: absolute, with no comma (the FILE: keystore splits on commas) and no
@@ -153,30 +155,42 @@ let
 
   # What the admin steps need. It names files that hold secrets, and it holds no secret.
   adminConfig = pkgs.writeText "samba-dc-admin.json" (
-    builtins.toJSON {
-      inherit baseDn ldapiPath smbConf;
-      inherit (cfg)
-        adminPasswordFile
-        hostIp
-        hostName
-        stateDir
-        ;
-      baseSchema = cfg.domain.baseSchema;
-      bindAccount = cfg.resetRight.bindAccount;
-      bindPasswordFile = cfg.resetRight.bindPasswordFile;
-      functionLevel = cfg.domain.functionLevel;
-      netbiosName = lib.toUpper cfg.domain.netbiosName;
-      passwordPolicy = {
-        complexity = cfg.passwordPolicy.complexity;
-        lockoutDuration = cfg.passwordPolicy.lockoutDuration;
-        lockoutThreshold = cfg.passwordPolicy.lockoutThreshold;
-        maxAgeDays = cfg.passwordPolicy.maxAgeDays;
-        minLength = cfg.passwordPolicy.minLength;
-      };
-      realm = lib.toUpper cfg.domain.realm;
-      resetScopeDn = cfg.resetRight.scopeDn;
-      usersOu = cfg.domain.usersOu;
-    }
+    builtins.toJSON (
+      {
+        inherit baseDn ldapiPath smbConf;
+        inherit (cfg)
+          adminPasswordFile
+          hostIp
+          hostName
+          stateDir
+          ;
+        baseSchema = cfg.domain.baseSchema;
+        bindAccount = cfg.resetRight.bindAccount;
+        bindPasswordFile = cfg.resetRight.bindPasswordFile;
+        functionLevel = cfg.domain.functionLevel;
+        netbiosName = lib.toUpper cfg.domain.netbiosName;
+        passwordPolicy = {
+          complexity = cfg.passwordPolicy.complexity;
+          lockoutDuration = cfg.passwordPolicy.lockoutDuration;
+          lockoutThreshold = cfg.passwordPolicy.lockoutThreshold;
+          maxAgeDays = cfg.passwordPolicy.maxAgeDays;
+          minLength = cfg.passwordPolicy.minLength;
+        };
+        realm = lib.toUpper cfg.domain.realm;
+        resetScopeDn = cfg.resetRight.scopeDn;
+        usersOu = cfg.domain.usersOu;
+      }
+      # Only with authentik.enable, so the file is unchanged without it.
+      // lib.optionalAttrs cfg.authentik.enable {
+        authentik = {
+          bindAccount = cfg.authentik.bindAccount;
+          bindPasswordFile = cfg.authentik.bindPasswordFile;
+          hostName = cfg.authentik.hostName;
+          keytabFile = authentikKeytab;
+          serviceAccount = cfg.authentik.serviceAccount;
+        };
+      }
+    )
   );
 
   # Provisioning and configuration, in Python, on Samba's bindings. The script is written
@@ -185,7 +199,8 @@ let
     """nixos-samba-dc: the DC's admin steps, run by systemd.
 
         samba-dc-admin.py provision CONFIG   once: create the domain
-        samba-dc-admin.py configure CONFIG   on every start: policy, OU, bind account, reset right
+        samba-dc-admin.py configure CONFIG   on every start: policy, OU, bind account, reset right,
+                                             and authentik's accounts and keytab
 
     CONFIG is the JSON that modules/server.nix renders. It names files that hold secrets, and
     it holds no secret. The admin password is read from its file and given to
@@ -196,6 +211,7 @@ let
     import logging
     import os
     import re
+    import secrets
     import stat
     import subprocess
     import sys
@@ -222,6 +238,10 @@ let
     # User-Force-Change-Password, the reset right, on user objects only.
     RESET_RIGHT = "00299570-246d-11d0-a768-00aa006e0529"
     USER_CLASS = "bf967aba-0de6-11d0-a285-00aa003049e2"
+    # userAccountControl: the password never expires (the service account's keys are in a keytab).
+    UF_DONT_EXPIRE_PASSWD = 0x10000
+    # msDS-SupportedEncryptionTypes: AES128 and AES256 only, so the KDC issues no RC4 ticket.
+    AES_ONLY = 0x18
     # The ADPREP level for each base schema, as samba-tool passes it. 2008 R2 skips adprep.
     ADPREP = {
         "2008_R2": None,
@@ -372,14 +392,93 @@ let
             parent = dn
 
 
-    def ensure_bind_account(cfg, db):
-        """The bind account is created once, with the password from its file.
+    def ensure_bind_account(db, name, password_file):
+        """A bind account is created once, with the password from its file.
         Its password is not changed afterwards: rotate it by hand."""
-        name = cfg["bindAccount"]
         dn, _ = find_account(db, name)
         if dn is None:
-            db.newuser(name, read_secret(cfg["bindPasswordFile"]))
+            db.newuser(name, read_secret(password_file))
             log.info("created the bind account %s", name)
+
+
+    def ensure_service_principal(db, name, spn):
+        """The account that holds authentik's HTTP principal. It is created once, with a random
+        password that nobody keeps: its keys reach authentik only in the keytab. Its SPN, its
+        encryption types and its never-expiring password are set on every start."""
+        base = db.get_default_basedn()
+        holders = db.search(
+            base=base,
+            scope=ldb.SCOPE_SUBTREE,
+            expression=f"(servicePrincipalName={ldb.binary_encode(spn)})",
+            attrs=["sAMAccountName"],
+        )
+        others = [
+            str(msg["sAMAccountName"][0])
+            for msg in holders
+            if str(msg["sAMAccountName"][0]).lower() != name.lower()
+        ]
+        if others:
+            raise SystemExit(
+                f"nixos-samba-dc: the SPN {spn} is already held by {', '.join(others)}, not {name}"
+            )
+        dn, _ = find_account(db, name)
+        if dn is None:
+            # The prefix meets the complexity rule whatever the random part holds.
+            db.newuser(name, "Aa1-" + secrets.token_urlsafe(32))
+            log.info("created the service account %s", name)
+            dn, _ = find_account(db, name)
+        res = db.search(
+            base=dn,
+            scope=ldb.SCOPE_BASE,
+            attrs=["servicePrincipalName", "msDS-SupportedEncryptionTypes", "userAccountControl"],
+        )[0]
+        current_spns = sorted(str(value) for value in res.get("servicePrincipalName", []))
+        enctypes = int(str(res["msDS-SupportedEncryptionTypes"][0])) if "msDS-SupportedEncryptionTypes" in res else None
+        uac = int(str(res["userAccountControl"][0]))
+        msg = ldb.Message()
+        msg.dn = ldb.Dn(db, dn)
+        if current_spns != [spn]:
+            msg["servicePrincipalName"] = ldb.MessageElement(
+                [spn], ldb.FLAG_MOD_REPLACE, "servicePrincipalName"
+            )
+        if enctypes != AES_ONLY:
+            msg["msDS-SupportedEncryptionTypes"] = ldb.MessageElement(
+                [str(AES_ONLY)], ldb.FLAG_MOD_REPLACE, "msDS-SupportedEncryptionTypes"
+            )
+        if not uac & UF_DONT_EXPIRE_PASSWD:
+            msg["userAccountControl"] = ldb.MessageElement(
+                [str(uac | UF_DONT_EXPIRE_PASSWD)], ldb.FLAG_MOD_REPLACE, "userAccountControl"
+            )
+        if len(msg) > 0:
+            db.modify(msg)
+            log.info("set the SPN %s on %s, with AES only", spn, name)
+
+
+    def export_keytab(cfg, spn, path):
+        """Export the principal's keys to a fresh keytab, then move it into place. exportkeytab
+        appends to an existing file, so it writes a new one each time. Mode 0600, root."""
+        directory = os.path.dirname(path)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+        fresh = path + ".new"
+        if os.path.exists(fresh):
+            os.unlink(fresh)
+        old = os.umask(0o077)
+        try:
+            samba_tool(cfg, "domain", "exportkeytab", fresh, f"--principal={spn}")
+        finally:
+            os.umask(old)
+        os.chmod(fresh, 0o600)
+        os.replace(fresh, path)
+        log.info("exported the keytab for %s to %s", spn, path)
+
+
+    def ensure_authentik(cfg, db):
+        authentik = cfg["authentik"]
+        ensure_bind_account(db, authentik["bindAccount"], authentik["bindPasswordFile"])
+        spn = f"HTTP/{authentik['hostName']}"
+        ensure_service_principal(db, authentik["serviceAccount"], spn)
+        export_keytab(cfg, spn, authentik["keytabFile"])
 
 
     def ensure_reset_right(cfg, db):
@@ -408,8 +507,10 @@ let
         apply_policy(cfg)
         ensure_ou(db, cfg["usersOu"], cfg["baseDn"])
         if cfg["resetScopeDn"] is not None:
-            ensure_bind_account(cfg, db)
+            ensure_bind_account(db, cfg["bindAccount"], cfg["bindPasswordFile"])
             ensure_reset_right(cfg, db)
+        if "authentik" in cfg:
+            ensure_authentik(cfg, db)
         return 0
 
 
@@ -548,8 +649,34 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = !cfg.authelia.enable;
-        message = "services.samba-dc.server.authelia.enable: not implemented yet";
+        assertion =
+          !cfg.authentik.enable || (cfg.authentik.hostName != null && cfg.authentik.bindPasswordFile != null);
+        message = "services.samba-dc.server.authentik.enable needs authentik.hostName and authentik.bindPasswordFile";
+      }
+      {
+        assertion = validName cfg.authentik.bindAccount && validName cfg.authentik.serviceAccount;
+        message = "services.samba-dc.server.authentik.bindAccount and serviceAccount must be POSIX login names: lower case, a letter first, at most 20 of [a-z0-9._-]";
+      }
+      {
+        # Each account is its own: a shared one would carry the other's password or keys.
+        assertion =
+          !cfg.authentik.enable
+          || allUnique (
+            [
+              cfg.authentik.bindAccount
+              cfg.authentik.serviceAccount
+            ]
+            ++ lib.optional (cfg.resetRight.scopeDn != null) cfg.resetRight.bindAccount
+            ++ lib.attrNames cfg.users
+          );
+        message = "services.samba-dc.server.authentik.bindAccount and serviceAccount must differ from each other, from resetRight.bindAccount and from every declared user";
+      }
+      {
+        assertion =
+          !cfg.authentik.enable
+          || cfg.authentik.bindPasswordFile == null
+          || !lib.hasPrefix "/nix/store/" cfg.authentik.bindPasswordFile;
+        message = "services.samba-dc.server.authentik.bindPasswordFile must not be in the Nix store, which is world-readable";
       }
       {
         assertion = cfg.adminPasswordFile != null;
@@ -721,7 +848,7 @@ in
       };
       samba-dc-configure = {
         after = [ "samba-dc.service" ];
-        description = "Apply the nixos-samba-dc password policy, OU, bind account and reset right";
+        description = "Apply the nixos-samba-dc password policy, OU, bind accounts, reset right and authentik keytab";
         path = [ cfg.package ];
         serviceConfig = {
           Environment = adminEnv;
@@ -775,17 +902,54 @@ in
     ];
   };
 
+  # The authelia stub never worked: authentik (authentik.enable, nixosModules.authentik) replaces it.
+  imports = [
+    (lib.mkRemovedOptionModule [ "services" "samba-dc" "server" "authelia" "enable" ]
+      "Sign-in through Authelia was a stub and is removed. Use services.samba-dc.server.authentik with nixosModules.authentik."
+    )
+  ];
+
   options.services.samba-dc.server = {
     adminPasswordFile = lib.mkOption {
       default = null;
       description = "The file that holds the DC's admin password. Read by provisioning only, never on a command line, never in the store.";
       type = lib.types.nullOr lib.types.str;
     };
-    authelia = {
+    authentik = {
+      bindAccount = lib.mkOption {
+        default = "svc-authentik";
+        description = "The account authentik's LDAP source binds as, to sync users and groups. It is created once with the password in bindPasswordFile, and is given no right beyond what every authenticated user has: it reads the directory and writes nothing.";
+        type = lib.types.str;
+      };
+      bindPasswordFile = lib.mkOption {
+        default = null;
+        description = "A file holding bindAccount's password, outside the Nix store. Read when the account is created, and by authentik (nixosModules.authentik) on each start. Required with authentik.enable.";
+        type = lib.types.nullOr lib.types.str;
+      };
       enable = lib.mkOption {
         default = false;
-        description = "Sign-in through Authelia. Not implemented yet.";
+        description = "Prepare the DC for authentik: a read-only bind account for its LDAP source, and an account holding the HTTP/<hostName> service principal, whose keys are exported to keytabFile on every start for its Kerberos (SPNEGO) source. nixosModules.authentik wires authentik itself on the same host.";
         type = lib.types.bool;
+      };
+      hostName = lib.mkOption {
+        default = null;
+        description = "The name users reach authentik at, such as auth.example.com. Browsers ask the KDC for a ticket to HTTP/<hostName>, so this must be the name in the address bar, not the host's own name.";
+        example = "auth.example.com";
+        type = lib.types.nullOr (
+          lib.types.strMatching "[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
+        );
+      };
+      keytabFile = lib.mkOption {
+        default = authentikKeytab;
+        defaultText = lib.literalExpression ''"''${stateDir}/private/authentik/http.keytab"'';
+        description = "Where the DC writes the keytab of HTTP/<hostName>: mode 0600, owned by root, rewritten on every start of samba-dc-configure. Read only.";
+        readOnly = true;
+        type = lib.types.str;
+      };
+      serviceAccount = lib.mkOption {
+        default = "svc-authentik-http";
+        description = "The account that holds the HTTP/<hostName> service principal. It has a random password that nobody keeps, AES keys only, and a password that never expires.";
+        type = lib.types.str;
       };
     };
     dns = {

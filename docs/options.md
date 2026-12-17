@@ -1,12 +1,12 @@
 ---
 title: Options
-description: Every services.samba-dc.server option, with its default.
-order: 4
+description: Every option of the server, authentik and client modules, with its default.
+order: 5
 tags: [reference, options]
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
-All options are under `services.samba-dc.server`. Options marked "fixed at provision" are read only when the domain is first created.
+The server's options are under `services.samba-dc.server`; the authentik and client modules' are listed at the end. Options marked "fixed at provision" are read only when the domain is first created.
 
 ## Domain and host
 
@@ -105,9 +105,49 @@ The start check (`samba-dc-pkinit-check`, run before the DC starts) refuses a mi
 | `members` | `[ ]` | Declared users in the group. |
 | `description` | the name | The group's description. |
 
-## Not built yet
+## authentik
 
-| Option | Status |
+`authentik.*` prepares the DC for authentik on the same host. `nixosModules.authentik` wires authentik itself: see [Smart cards and web sign-in](sign-in.md).
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `authentik.enable` | `false` | Create authentik's bind and service accounts, and export the `HTTP/<hostName>` keytab on every start of `samba-dc-configure`. Needs `hostName` and `bindPasswordFile`. |
+| `authentik.hostName` | `null` | The name users reach authentik at, such as `auth.example.com`. Browsers ask for a ticket to `HTTP/<hostName>`. |
+| `authentik.bindPasswordFile` | `null` | A file holding the bind account's password, outside the Nix store. |
+| `authentik.bindAccount` | `"svc-authentik"` | The account the LDAP source binds as. It reads the directory and writes nothing. |
+| `authentik.serviceAccount` | `"svc-authentik-http"` | The account that holds `HTTP/<hostName>`: AES keys only, a random password nobody keeps, never expires. |
+| `authentik.keytabFile` | `<stateDir>/private/authentik/http.keytab` | Read only. Where the keytab is written, mode 0600, owned by root. |
+
+The two accounts must differ from each other, from `resetRight.bindAccount` and from every declared user.
+
+## nixosModules.authentik
+
+Under `services.samba-dc.authentik`. Import it with authentik-nix's module and set `services.authentik.enable`.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `ldap.uri` | `ldaps://<hostIp>` | The DC's LDAPS URI for the LDAP source. |
+| `ldap.caFile` | `null` | A CA that authentik checks the DC's LDAPS certificate against. `null` does not check it; the connection stays on this host's own address. |
+| `setDefaultFlow` | `true` | Make the sign-in flow (Kerberos, passkey, or a password for local accounts) the default brand's authentication flow. |
+
+## nixosModules.client
+
+Under `services.samba-dc.client`.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `enable` | `false` | Write `/etc/krb5.conf` for the realm. |
+| `realm` | required | The realm, such as `AD.EXAMPLE.COM`. |
+| `kdcs` | `[ ]` | The KDCs. Empty: found in DNS. |
+| `smartCard.enable` | `false` | Run `pcscd`, install OpenSC, and make the card the default PKINIT identity, so `kinit <login>` asks for its PIN. |
+| `smartCard.caFile` | `null` | The CA that signs the KDC's certificate. Required with `smartCard.enable`. Public, so a store path is fine. |
+| `smartCard.pkcs11Module` | OpenSC's `opensc-pkcs11.so` | The PKCS#11 module that reads the card. |
+| `browser.negotiateHosts` | `[ ]` | Hosts that Firefox and Chromium may send a ticket to, each mapped to the realm in `krb5.conf`. The policy applies where the browser is enabled. |
+
+The client does not join the domain or sign users in to the desktop with the card.
+
+## Removed
+
+| Option | Instead |
 | --- | --- |
-| `authelia.enable` | A stub. Enabling it fails evaluation. |
-| `services.samba-dc.client.enable` (`nixosModules.client`) | A stub. Enabling it fails evaluation. |
+| `authelia.enable` | A stub that never worked. Setting it fails evaluation; use `authentik` with `nixosModules.authentik`. |

@@ -123,7 +123,7 @@ services.samba-dc.server = {
 - The realm is `domain.realm`, so each user's certificate needs the UPN `alice@AD.EXAMPLE.COM`, and its issuer must be in `caFile`.
 - The KDC's certificate needs the KPKdc extended key usage and the `id-pkinit-san` name `krbtgt/AD.EXAMPLE.COM@AD.EXAMPLE.COM`. Heimdal clients refuse a certificate without either. A Let's Encrypt certificate has neither, so issue a separate one from your CA.
 - The DC checks these files before it starts, and refuses to start on a fault. The options are in [Options](options.md#pkinit).
-- The module needs `resetRight.scopeDn = null` with PKINIT on, so the Authelia bind account cannot set a password on a smart-card account.
+- The module needs `resetRight.scopeDn = null` with PKINIT on, so no bind account can set a password on a smart-card account.
 - The `Administrator` keeps its password from `adminPasswordFile`. It is the one account with a password under PKINIT.
 
 Tested: the VM test (`server-pkinit`) signs a user in with a certificate (Heimdal's `kinit`), refuses its Kerberos password after an explicit password is set, refuses a second certificate with the same UPN, refuses a certificate after it is revoked, and stops the DC when the revocation list is empty. Not tested: Windows clients, smart-card hardware and PINs, LDAP and NTLM logon with a certificate, and the CRL publishing process.
@@ -133,6 +133,6 @@ Current limits:
 - The CA is yours to run. The module reads its files and never issues a certificate. An offline root with a separate issuing CA is a reasonable layout.
 - Revocation. Without `revocationList`, a disabled account or a replaced `certificateFile` is the revocation: the reconciler replaces the mapping, and the old certificate no longer matches. With a list, a new list takes effect at the next DC restart (inferred), and a list past its `nextUpdate` only warns.
 - Every declared user needs a certificate while PKINIT is on. The module refuses a configuration with a user who has none.
-- Authelia's password sign-in cannot serve smart-card accounts, and the reset right is off under PKINIT.
+- The reset right is off under PKINIT. Web sign-in goes through authentik over Kerberos or a passkey: see [Smart cards and web sign-in](sign-in.md).
 - The module does not enforce which PIV slot holds the key (slot 9a is the usual one) or the card's PIN policy.
 - Windows clients are not targeted.

@@ -68,7 +68,7 @@ Each change is one JSON line with `action`, `kind`, `name`, `dn`, `attribute`, `
 
 ## First passwords
 
-A new user is created with a random password that is never stored or logged, so nobody can sign in as them until a password is set. The intended flow is a self-service reset by email through Authelia, using the [reset right](operations.md#the-reset-right); the Authelia integration is not built yet. Until it is, set a first password on the DC:
+A new user is created with a random password that is never stored or logged, so nobody can sign in as them until a password is set. With smart cards there is no password to set: see [Smart cards and web sign-in](sign-in.md). Otherwise, a password-reset service can use the [reset right](operations.md#the-reset-right), or set a first password on the DC:
 
 ```sh
 sudo samba-tool user setpassword alice --must-change-at-next-login

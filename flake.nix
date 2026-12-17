@@ -2,6 +2,13 @@
   description = "Samba Active Directory domain controller on NixOS: the Samba build, the NixOS modules and the reconciler";
 
   inputs = {
+    # authentik, its NixOS module and its packages, for nixosModules.authentik's checks. Its
+    # nixpkgs is not followed: the project warns that another nixpkgs breaks its Python set, and
+    # its own pin is what the nix-community cache holds.
+    authentik-nix = {
+      inputs.flake-parts.follows = "flake-parts";
+      url = "github:nix-community/authentik-nix";
+    };
     # The dev shell (modules/devenv.nix), built as frappe-nix builds its own.
     devenv.url = "github:cachix/devenv";
     # Shared building blocks and the repository checks (lib.checks). Its own
@@ -19,9 +26,11 @@
   nixConfig = {
     extra-substituters = [
       "https://devenv.cachix.org"
+      "https://nix-community.cachix.org"
     ];
     extra-trusted-public-keys = [
       "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw="
+      "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
     ];
   };
 
@@ -118,6 +127,13 @@
           src = self;
         }) [ "env-vars" ]
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # The authentik assertions and unit wiring of modules/server.nix and modules/authentik.nix.
+          authentik-assertions = import ./tests/authentik-assertions.nix {
+            inherit (inputs) authentik-nix;
+            inherit pkgs checks;
+          };
+          # The client module: kinit with a PKCS#11 token (SoftHSM for the card) against a PKINIT DC.
+          client-smartcard = import ./tests/client-smartcard.nix { inherit pkgs checks; };
           # The NixOS evaluation the server module needs: it is Linux only, and a darwin
           # evaluation of the NixOS options fails on packages that do not build there.
           no-secrets = import ./tests/no-secrets.nix { inherit pkgs checks; };
@@ -136,6 +152,12 @@
             src = self;
             tools = [ pkgs.gitleaks ];
           } "gitleaks dir --no-banner --redact --config .gitleaks.toml .";
+          # authentik on the DC's host: the blueprint, the LDAP sync and a SPNEGO sign-in from a
+          # smart-card ticket.
+          server-authentik = import ./tests/server-authentik.nix {
+            inherit (inputs) authentik-nix;
+            inherit pkgs checks;
+          };
           server-firewall = import ./tests/server-firewall.nix { inherit pkgs checks; };
           server-log = import ./tests/server-log.nix { inherit pkgs checks; };
           # PKINIT with smart-card users: sign-ins, refusals, revocation and the start check.
@@ -170,6 +192,8 @@
       };
 
       nixosModules = {
+        # authentik wired to the DC on the same host. Import it with authentik-nix's module.
+        authentik = ./modules/authentik.nix;
         client = ./modules/client.nix;
         default = ./modules/default.nix;
         server = ./modules/server.nix;
