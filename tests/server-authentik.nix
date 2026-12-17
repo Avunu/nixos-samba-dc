@@ -242,9 +242,11 @@ checks.nixosTest "server-authentik" {
         revoked = api("/core/users/?username=revokeduser")["results"][0]
         assert not revoked["is_active"], f"a disabled account was synced as active: {revoked}"
         assert api("/core/users/?username=Administrator")["results"] == [], "Administrator was synced"
-        api_ready("/core/groups/?name=staff", ".results | length == 1")
-        staff = api("/core/groups/?name=staff&include_users=true")["results"][0]
-        assert [u["username"] for u in staff["users_obj"]] == ["testuser"], staff
+        # Memberships sync in their own task, after the groups: wait for them, not just the group.
+        api_ready(
+            "/core/groups/?name=staff&include_users=true",
+            '[.results[0].users_obj[]?.username] == ["testuser"]',
+        )
 
     # The client's root CA and testuser's certificate and key, through the test driver.
     def copy_to_client(name, mode="0600"):
