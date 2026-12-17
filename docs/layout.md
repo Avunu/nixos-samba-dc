@@ -15,7 +15,7 @@ updated: 2026-12-16
 | `lib/reconciler.nix` | `samba-dc-reconcile`, wrapped with Samba's Python bindings. |
 | `modules/server.nix` | `nixosModules.server`: the DC, provisioning, configuration, TLS and the reconciler unit. |
 | `modules/authentik.nix` | `nixosModules.authentik`: the blueprint and credentials that wire authentik-nix to the DC on the same host. |
-| `modules/client.nix` | `nixosModules.client`: krb5.conf with PKINIT from a smart card, pcscd, and browser Negotiate policies. |
+| `modules/client.nix` | `nixosModules.client`: krb5.conf with PKINIT from a smart card, pcscd, browser Negotiate policies, and the domain join (`samba-dc-join`, SSSD, PAM). |
 | `lib/pkinit-check.sh` | `samba-dc-pkinit-check`, run before the DC starts with PKINIT on. |
 | `modules/devenv.nix` | This repository's development shell. |
 | `py/samba_dc/` | The reconciler: a pure planner and config parser, and the only module that imports Samba (`directory.py`). See its [README](../py/samba_dc/README.md). |
@@ -53,6 +53,6 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/), as 
 - the Nix lint (nixfmt-rs, statix, deadnix), the shared config and devops-nix's convention checks (CI pins, Dependabot, check names), and that attribute sets are in alphabetical order;
 - the workflow lint (actionlint and zizmor) and a gitleaks scan of the tree;
 - `ty` and the reconciler's unit tests;
-- on Linux, `samba-build` (the built Samba's binaries, services and Python bindings, without a VM), `no-secrets` (no password reaches a file the module renders), the PKINIT and authentik evaluation checks, and the NixOS VM tests against a live DC: `server-vm`, `reconciler`, `server-pkinit`, `server-authentik` (with authentik from authentik-nix, served by the nix-community cache) and `client-smartcard`.
+- on Linux, `samba-build` (the built Samba's binaries, services and Python bindings, without a VM), `no-secrets` (no password reaches a file the module renders), the PKINIT and authentik evaluation checks, and the NixOS VM tests against a live DC: `server-vm`, `reconciler`, `server-pkinit`, `server-authentik` (with authentik from authentik-nix, served by the nix-community cache), `client-smartcard` and `client-join`.
 
 Pull requests need `lint`, `flake` and `pr-policy` to pass. Dependabot bumps `flake.lock` and the hooks weekly, and those pull requests merge on green; GitHub Actions bumps wait for a person.

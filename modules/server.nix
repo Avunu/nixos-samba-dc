@@ -180,6 +180,8 @@ let
         resetScopeDn = cfg.resetRight.scopeDn;
         usersOu = cfg.domain.usersOu;
       }
+      # Only with joinRight.groups, so the file is unchanged without it.
+      // lib.optionalAttrs (cfg.joinRight.groups != [ ]) { joinGroups = cfg.joinRight.groups; }
       # Only with authentik.enable, so the file is unchanged without it.
       // lib.optionalAttrs cfg.authentik.enable {
         authentik = {
@@ -238,6 +240,7 @@ let
     # User-Force-Change-Password, the reset right, on user objects only.
     RESET_RIGHT = "00299570-246d-11d0-a768-00aa006e0529"
     USER_CLASS = "bf967aba-0de6-11d0-a285-00aa003049e2"
+    COMPUTER_CLASS = "bf967a86-0de6-11d0-a285-00aa003049e2"
     # userAccountControl: the password never expires (the service account's keys are in a keytab).
     UF_DONT_EXPIRE_PASSWD = 0x10000
     # msDS-SupportedEncryptionTypes: AES128 and AES256 only, so the KDC issues no RC4 ticket.
@@ -502,6 +505,34 @@ let
         log.info("granted the reset right on %s to %s", scope, dn)
 
 
+    def ensure_join_right(cfg):
+        """Grant each group the right to create computer objects in CN=Computers, so its members
+        join a machine with their own credentials. Windows lets any user add ten machines
+        (ms-DS-MachineAccountQuota); Samba does not enforce that quota, and grants the right to
+        Account Operators only. The creator owns the computer account, which is what a join then
+        writes. A grant is added and never taken away: removing a group revokes nothing."""
+        db = connect_when_ready(cfg)
+        container = f"CN=Computers,{cfg['baseDn']}"
+        listing = samba_tool(cfg, "dsacl", "get", f"--objectdn={container}")
+        for group in cfg["joinGroups"]:
+            dn, sid = find_account(db, group)
+            if sid is None:
+                raise SystemExit(f"nixos-samba-dc: the join group {group} is missing")
+            ace = r"\(OA;[^;)]*;[A-Z]*CC[A-Z]*;" + COMPUTER_CLASS + r";[^;)]*;" + re.escape(sid) + r"\)"
+            if re.search(ace, listing, re.IGNORECASE):
+                log.info("%s may already create computers in %s", dn, container)
+                continue
+            samba_tool(
+                cfg,
+                "dsacl",
+                "set",
+                f"--objectdn={container}",
+                f"--sddl=(OA;;CC;{COMPUTER_CLASS};;{sid})",
+            )
+            log.info("granted %s the right to create computers in %s", dn, container)
+        return 0
+
+
     def configure(cfg):
         db = connect_when_ready(cfg)
         apply_policy(cfg)
@@ -515,13 +546,15 @@ let
 
 
     def main(argv):
-        if len(argv) != 3 or argv[1] not in ("provision", "configure"):
-            print("usage: samba-dc-admin.py provision|configure CONFIG", file=sys.stderr)
+        if len(argv) != 3 or argv[1] not in ("provision", "configure", "join-right"):
+            print("usage: samba-dc-admin.py provision|configure|join-right CONFIG", file=sys.stderr)
             return 2
         logging.basicConfig(level=logging.INFO, format="nixos-samba-dc: %(message)s")
         cfg = load_config(argv[2])
         if argv[1] == "provision":
             return provision_domain(cfg)
+        if argv[1] == "join-right":
+            return ensure_join_right(cfg)
         return configure(cfg)
 
 
@@ -887,6 +920,26 @@ in
         // lib.optionalAttrs cfg.reconcile.dryRun { SuccessExitStatus = "2"; };
         wantedBy = [ "multi-user.target" ];
       };
+    }
+    // lib.optionalAttrs (cfg.joinRight.groups != [ ]) {
+      # After the reconciler, which creates the declared groups a grant may name.
+      samba-dc-join-right = {
+        after = [
+          "samba-dc-configure.service"
+        ]
+        ++ lib.optional cfg.reconcile.enable "samba-dc-reconcile.service";
+        description = "Let the joinRight groups create computer accounts";
+        path = [ cfg.package ];
+        requires = [ "samba-dc-configure.service" ];
+        serviceConfig = {
+          Environment = adminEnv;
+          ExecStart = "${pythonEnv}/bin/python3 ${adminScript} join-right ${adminConfig}";
+          RemainAfterExit = true;
+          TimeoutStartSec = 900;
+          Type = "oneshot";
+        };
+        wantedBy = [ "multi-user.target" ];
+      };
     };
 
     systemd.tmpfiles.rules = [
@@ -1032,6 +1085,12 @@ in
       default = "dc1";
       description = "The DC's host name, so dc1.<realm in lower case> is its DNS name.";
       type = lib.types.str;
+    };
+    joinRight.groups = lib.mkOption {
+      default = [ ];
+      description = "Groups whose members may join a machine to the domain with their own credentials (nixosModules.client's samba-dc-join): each may create computer accounts in CN=Computers. Samba does not enforce Windows' ten-machine quota, so a member may add any number. A group taken off the list keeps the right: revoke it with samba-tool dsacl delete. Empty: only administrators join machines.";
+      example = [ "Domain Users" ];
+      type = lib.types.listOf lib.types.str;
     };
     logLevel = lib.mkOption {
       default = null;

@@ -14,7 +14,7 @@ A Samba Active Directory domain controller, declared as NixOS modules: the domai
 -   **TLS**: Let's Encrypt over Cloudflare DNS-01, reloaded into the running DC on renewal, or certificate files you supply. The DC refuses to start on a missing or mismatched key.
 -   **Smart-card sign-in (optional)**: PKINIT with declared user certificates, for YubiKeys and other PIV cards. Each user is pinned to one certificate and has no password; the DC checks its PKINIT files before it starts. See [Getting started](docs/getting-started.md#7-sign-in-with-smart-cards-optional).
 -   **Web sign-in through authentik (optional)**: `nixosModules.authentik` wires [authentik-nix](https://github.com/nix-community/authentik-nix) on the DC's host to the DC: LDAP sync, Kerberos (SPNEGO) sign-in from a smart-card ticket, and passkeys. See [Smart cards and web sign-in](docs/sign-in.md).
--   **A smart-card client**, `nixosModules.client`: krb5.conf with PKINIT from a PIV card over PC/SC and PKCS#11, and browser Negotiate policies.
+-   **A smart-card client**, `nixosModules.client`: krb5.conf with PKINIT from a PIV card over PC/SC and PKCS#11, browser Negotiate policies, and a domain join with SSSD, so the directory's users sign in with the card.
 -   **Policy as code**: the password and lockout policy, the staff OU, and a narrowly scoped password-reset right for a sign-in service, applied on every start.
 
 ## Quick start
