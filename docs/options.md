@@ -3,7 +3,7 @@ title: Options
 description: Every option of the server, authentik and client modules, with its default.
 order: 5
 tags: [reference, options]
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 The server's options are under `services.samba-dc.server`; the authentik and client modules' are listed at the end. Options marked "fixed at provision" are read only when the domain is first created.
@@ -134,6 +134,9 @@ Under `services.samba-dc.authentik`. Import it with authentik-nix's module and s
 | --- | --- | --- |
 | `ldap.uri` | `ldaps://<hostIp>` | The DC's LDAPS URI for the LDAP source. |
 | `ldap.caFile` | `null` | A CA that authentik checks the DC's LDAPS certificate against. `null` does not check it; the connection stays on this host's own address. |
+| `oidcApplications.<id>.name` | the id | The application's display name in authentik. |
+| `oidcApplications.<id>.redirectUris` | required | The redirect URIs the client may use, compared exactly. At least one. |
+| `oidcApplications.<id>.secretFile` | `null` | A file holding the client secret, outside the Nix store, read by authentik's worker. `null` is a public client (PKCE, no secret). |
 | `setDefaultFlow` | `true` | Make the sign-in flow (Kerberos, passkey, or a password for local accounts) the default brand's authentication flow. |
 
 ## nixosModules.client

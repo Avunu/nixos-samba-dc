@@ -23,3 +23,10 @@ paths = [
 [[allowlists]]
 description = "Test fixture: the no-grant control account's password in the server VM checks"
 regexes = ['''Svc-None-Test-Passphrase-2026''']
+
+# Test fixtures in the server-authentik VM check: the demo OIDC application's client secret, and
+# the wrong one the test sends to show that the token endpoint refuses it. Both exist only inside
+# the VM's throwaway authentik. Only these exact strings are exempt.
+[[allowlists]]
+description = "Test fixtures: the demo OIDC application's client secret, and a wrong one, in the server-authentik VM check"
+regexes = ['''samba-dc-test-oidc-secret-2026''', '''demo:wrong''']

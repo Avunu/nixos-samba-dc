@@ -12,7 +12,10 @@
 #     same name, and an unknown one is refused (no enrollment flow);
 #   - a sign-in flow: Kerberos, a passkey (WebAuthn, with user verification), or a password for
 #     local authentik accounts such as akadmin. A passkey alone signs a user in;
-#   - a passkey setup flow, for a user to add a discoverable passkey after a Kerberos sign-in.
+#   - a passkey setup flow, for a user to add a discoverable passkey after a Kerberos sign-in;
+#   - an OpenID Connect provider and application for each of oidcApplications, which apps sign
+#     their users in through. The client id is the application's name, and the scopes are openid,
+#     email, profile (which carries the user's groups) and offline_access.
 #
 # The secrets reach authentik through systemd's LoadCredential, never through the store: the
 # keytab to the server (which answers SPNEGO), and the bind password and the LDAPS CA to the worker
@@ -51,6 +54,82 @@ let
   '';
   ldapPeerCertificate = lib.optionalString (cfg.ldap.caFile != null) ''
     peer_certificate: !KeyOf ldap-ca
+  '';
+
+  # A confidential application's secret reaches the worker as this credential.
+  oidcCredential = id: "samba-dc-oidc-${id}";
+  confidentialApps = lib.filterAttrs (_: app: app.secretFile != null) cfg.oidcApplications;
+
+  scopeMapping =
+    scope:
+    "!Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-${scope}]]";
+
+  # authentik refuses a grant type the provider does not list, and lists none by default. Built
+  # from lines with their indentation spelled out: the YAML nests by it.
+  oidcEntry =
+    id: app:
+    lib.concatMapStrings (line: line + "\n") (
+      [
+        "- model: authentik_providers_oauth2.oauth2provider"
+        "  id: oidc-${id}"
+        "  identifiers:"
+        "    name: ${builtins.toJSON "nixos-samba-dc: ${id}"}"
+        "  attrs:"
+        "    authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]"
+        "    invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]"
+        "    client_type: ${if app.secretFile == null then "public" else "confidential"}"
+        "    client_id: ${builtins.toJSON id}"
+      ]
+      ++ lib.optional (
+        app.secretFile != null
+      ) "    client_secret: !File ${workerCredentials}/${oidcCredential id}"
+      ++ [
+        "    grant_types:"
+        "      - authorization_code"
+        "      - refresh_token"
+        "    include_claims_in_id_token: true"
+        "    issuer_mode: per_provider"
+        "    signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]"
+        "    property_mappings:"
+      ]
+      ++ map (scope: "      - ${scopeMapping scope}") [
+        "openid"
+        "email"
+        "profile"
+        "offline_access"
+      ]
+      ++ [ "    redirect_uris:" ]
+      ++ lib.concatMap (url: [
+        "      - matching_mode: strict"
+        "        redirect_uri_type: authorization"
+        "        url: ${builtins.toJSON url}"
+      ]) app.redirectUris
+      ++ [
+        "- model: authentik_core.application"
+        "  identifiers:"
+        "    slug: ${builtins.toJSON id}"
+        "  attrs:"
+        "    name: ${builtins.toJSON (if app.name != null then app.name else id)}"
+        "    provider: !KeyOf oidc-${id}"
+      ]
+    );
+  oidcEntries = lib.concatStrings (lib.mapAttrsToList oidcEntry cfg.oidcApplications);
+  oidcRequirements = lib.optionalString (cfg.oidcApplications != { }) ''
+    - model: authentik_blueprints.metaapplyblueprint
+      attrs:
+        identifiers:
+          name: System - OAuth2 Provider - Scopes
+        required: true
+    - model: authentik_blueprints.metaapplyblueprint
+      attrs:
+        identifiers:
+          name: Default - Provider authorization flow (implicit consent)
+        required: true
+    - model: authentik_blueprints.metaapplyblueprint
+      attrs:
+        identifiers:
+          name: Default - Provider invalidation flow
+        required: true
   '';
 
   brandEntry = lib.optionalString cfg.setDefaultFlow ''
@@ -98,6 +177,7 @@ let
         identifiers:
           name: Default - Brand
         required: false
+    ${lib.removeSuffix "\n" oidcRequirements}
 
     ${lib.removeSuffix "\n" ldapCaEntry}
     # A disabled account (userAccountControl bit 2) is an inactive user.
@@ -299,6 +379,7 @@ let
       attrs:
         failure_result: true
     ${lib.removeSuffix "\n" brandEntry}
+    ${lib.removeSuffix "\n" oidcEntries}
   '';
 
   # authentik reads one blueprint directory. Its own blueprints stay, and this one is added.
@@ -325,6 +406,16 @@ in
         assertion = cfg.ldap.caFile == null || !lib.hasPrefix "/nix/store/" cfg.ldap.caFile;
         message = "services.samba-dc.authentik.ldap.caFile must be a file outside the Nix store";
       }
+      {
+        assertion = lib.all (app: !lib.hasPrefix "/nix/store/" app.secretFile) (
+          lib.attrValues confidentialApps
+        );
+        message = "services.samba-dc.authentik.oidcApplications.<name>.secretFile must be a file outside the Nix store";
+      }
+      {
+        assertion = lib.all (app: app.redirectUris != [ ]) (lib.attrValues cfg.oidcApplications);
+        message = "services.samba-dc.authentik.oidcApplications.<name>.redirectUris needs at least one URI";
+      }
     ];
 
     services.authentik.settings.blueprints_dir = "${blueprints}";
@@ -341,7 +432,8 @@ in
         serviceConfig.LoadCredential = [
           "samba-dc-bind-password:${server.authentik.bindPasswordFile}"
         ]
-        ++ lib.optional (cfg.ldap.caFile != null) "samba-dc-ldap-ca.pem:${cfg.ldap.caFile}";
+        ++ lib.optional (cfg.ldap.caFile != null) "samba-dc-ldap-ca.pem:${cfg.ldap.caFile}"
+        ++ lib.mapAttrsToList (id: app: "${oidcCredential id}:${app.secretFile}") confidentialApps;
         wants = [ "samba-dc-configure.service" ];
       };
     };
@@ -360,6 +452,39 @@ in
         description = "The DC's LDAPS URI for the LDAP source. Samba refuses a simple bind without TLS.";
         type = lib.types.strMatching "ldaps://[^[:space:]]+";
       };
+    };
+    oidcApplications = lib.mkOption {
+      default = { };
+      description = "OpenID Connect applications that sign their users in through authentik, by client id. Each gets an OAuth2 provider (authorization code with PKCE allowed, refresh tokens, groups in the profile scope) and an application of the same slug, open to every user.";
+      example = lib.literalExpression ''
+        {
+          grafana = {
+            name = "Grafana";
+            redirectUris = [ "https://grafana.example.com/login/generic_oauth" ];
+            secretFile = "/run/secrets/grafana-oidc";
+          };
+        }
+      '';
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            name = lib.mkOption {
+              default = null;
+              description = "The application's display name. Null: the client id.";
+              type = lib.types.nullOr lib.types.str;
+            };
+            redirectUris = lib.mkOption {
+              description = "The redirect URIs the client may use, compared exactly.";
+              type = lib.types.listOf lib.types.str;
+            };
+            secretFile = lib.mkOption {
+              default = null;
+              description = "A file holding the client secret, outside the Nix store, read by authentik's worker. Null: a public client (PKCE, no secret), such as a single-page app or a CLI.";
+              type = lib.types.nullOr lib.types.str;
+            };
+          };
+        }
+      );
     };
     setDefaultFlow = lib.mkOption {
       default = true;

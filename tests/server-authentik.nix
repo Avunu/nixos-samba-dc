@@ -11,6 +11,9 @@
 #   - the LDAP source syncs testuser and the staff group, and syncs revokeduser (disabled in the
 #     declaration) as an inactive user. Administrator, which has no uidNumber, is not synced;
 #   - testuser, with a PKINIT ticket from its certificate, signs in over SPNEGO and is testuser;
+#   - each of oidcApplications is a provider and an application: testuser's session runs the
+#     authorization code flow (with PKCE) for the confidential one, the token endpoint takes the
+#     secret from its file, and userinfo carries the user's name, mail and groups;
 #   - with no ticket, SPNEGO answers 401; with the Administrator's ticket (no such authentik user,
 #     and no enrollment flow), no session is made.
 # Passkey sign-in needs a browser and an authenticator, and is not run here.
@@ -34,6 +37,8 @@ let
 
   # A test value, not a secret: the token lets the test script read authentik's API.
   token = "samba-dc-test-bootstrap-token-2026";
+  # A test value too: the demo application's client secret.
+  oidcSecret = "samba-dc-test-oidc-secret-2026";
 in
 checks.nixosTest "server-authentik" {
   nodes = {
@@ -93,9 +98,20 @@ checks.nixosTest "server-authentik" {
           samba-dc = {
             # The test root signs the DC's LDAPS certificate, which names dc1.ad.example.com. The
             # check matches DNS names only, so the URI names the DC by that name.
-            authentik.ldap = {
-              caFile = "/var/lib/samba-test/tls/root.pem";
-              uri = "ldaps://dc1.ad.example.com";
+            authentik = {
+              ldap = {
+                caFile = "/var/lib/samba-test/tls/root.pem";
+                uri = "ldaps://dc1.ad.example.com";
+              };
+              # A confidential client, whose code flow the test runs, and a public one.
+              oidcApplications = {
+                demo = {
+                  name = "Demo app";
+                  redirectUris = [ "https://app.example.com/callback" ];
+                  secretFile = "/run/authentik-test/oidc-demo";
+                };
+                demo-cli.redirectUris = [ "http://localhost:8400/" ];
+              };
             };
             server = {
               authentik = {
@@ -149,6 +165,7 @@ checks.nixosTest "server-authentik" {
                 printf 'AUTHENTIK_SECRET_KEY=%s\n' "$(head -c 48 /dev/urandom | base64 -w0)"
                 printf 'AUTHENTIK_BOOTSTRAP_TOKEN=%s\n' '${token}'
               } > /run/authentik-test/env
+              printf '%s\n' '${oidcSecret}' > /run/authentik-test/oidc-demo
             '';
             serviceConfig = {
               RemainAfterExit = true;
@@ -176,6 +193,8 @@ checks.nixosTest "server-authentik" {
       };
   };
   testScript = ''
+    import base64
+    import hashlib
     import json
     import urllib.parse
 
@@ -298,6 +317,73 @@ checks.nixosTest "server-authentik" {
         code, user = spnego_session("/tmp/jar-testuser", "/tmp/krb5cc-testuser")
         assert code == "200", f"SPNEGO answered {code}"
         assert user == "testuser", f"the session belongs to {user}"
+
+    with subtest("authentik has a provider and an application for each OIDC application"):
+        demo = api("/providers/oauth2/?client_id=demo")["results"]
+        assert len(demo) == 1, demo
+        demo = demo[0]
+        assert demo["client_type"] == "confidential", demo
+        assert demo["client_secret"] == "${oidcSecret}", "the client secret is not the file's"
+        assert sorted(demo["grant_types"]) == ["authorization_code", "refresh_token"], demo
+        assert [u["url"] for u in demo["redirect_uris"]] == ["https://app.example.com/callback"], demo
+        cli = api("/providers/oauth2/?client_id=demo-cli")["results"][0]
+        assert cli["client_type"] == "public", cli
+        for slug in ("demo", "demo-cli"):
+            app = api(f"/core/applications/{slug}/")
+            assert app["provider"] is not None, app
+        assert api("/core/applications/demo/")["name"] == "Demo app"
+
+    with subtest("testuser signs in to the demo application, with its groups"):
+        redirect = "https://app.example.com/callback"
+        verifier = "samba-dc-test-pkce-verifier-0123456789-abcdefghijklmnop"
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        params = urllib.parse.urlencode({
+            "client_id": "demo",
+            "response_type": "code",
+            "redirect_uri": redirect,
+            "scope": "openid profile email offline_access",
+            "state": "s1",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        })
+        jar = "/tmp/jar-testuser"
+        to = client.succeed(
+            f"curl -s -b {jar} -c {jar} -o /dev/null -w '%{{redirect_url}}' '{BASE}/application/o/authorize/?{params}'"
+        ).strip()
+        # authentik hands the authorization to its flow; the executor answers with the redirect.
+        for _ in range(5):
+            if to.startswith(redirect):
+                break
+            parsed = urllib.parse.urlparse(to)
+            slug = parsed.path.rstrip("/").split("/")[-1]
+            query = urllib.parse.quote(parsed.query, safe="")
+            client.succeed(
+                f"curl -s -b {jar} -c {jar} -o /tmp/authz.json '{BASE}/api/v3/flows/executor/{slug}/?query={query}'"
+            )
+            step = json.loads(client.succeed("cat /tmp/authz.json"))
+            assert step.get("component") == "xak-flow-redirect", step
+            to = step["to"]
+        assert to.startswith(redirect), f"no redirect to the application: {to}"
+        answer = urllib.parse.parse_qs(urllib.parse.urlparse(to).query)
+        assert answer["state"] == ["s1"], answer
+        code = answer["code"][0]
+        tokens = json.loads(client.succeed(
+            f"curl -sf -u demo:${oidcSecret} -d grant_type=authorization_code -d code={code} "
+            f"--data-urlencode redirect_uri={redirect} -d code_verifier={verifier} "
+            f"'{BASE}/application/o/token/'"
+        ))
+        assert tokens.get("id_token") and tokens.get("refresh_token"), tokens
+        info = json.loads(client.succeed(
+            f"curl -sf -H 'Authorization: Bearer {tokens['access_token']}' '{BASE}/application/o/userinfo/'"
+        ))
+        assert info["preferred_username"] == "testuser", info
+        assert info["email"] == "testuser@example.com", info
+        assert "staff" in info["groups"], info
+        # The secret is checked: a wrong one gets no token.
+        client.fail(
+            f"curl -sf -u demo:wrong -d grant_type=refresh_token -d refresh_token={tokens['refresh_token']} "
+            f"'{BASE}/application/o/token/'"
+        )
 
     with subtest("no ticket: SPNEGO answers 401"):
         code, user = spnego_session("/tmp/jar-none", "/tmp/krb5cc-none")
