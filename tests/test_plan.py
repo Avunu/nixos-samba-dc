@@ -7,6 +7,7 @@ tests can run the plan, apply it, and check that a second plan is empty.
 from __future__ import annotations
 
 import unittest
+from collections.abc import Container
 from dataclasses import replace
 from typing import Any
 
@@ -14,6 +15,7 @@ from samba_dc.config import Config, parse_config
 from samba_dc.model import (
     UF_ACCOUNTDISABLE,
     UF_NORMAL_ACCOUNT,
+    UF_SMARTCARD_REQUIRED,
     Change,
     Directory,
     LiveGroup,
@@ -24,6 +26,21 @@ from samba_dc.plan import plan
 
 BASE = "DC=ad,DC=example,DC=com"
 OU = "OU=Staff,DC=ad,DC=example,DC=com"
+
+
+def new_dict(change: Change) -> dict[str, Any]:
+    """The attributes of a "create" change, which Change.new types as object."""
+    value = change.new
+    assert isinstance(value, dict), value
+    return value
+
+
+def new_items(change: Change) -> Container[Any]:
+    """The value of a change that adds a login or a list of logins."""
+    value = change.new
+    assert isinstance(value, Container), value
+    return value
+
 
 # Change attribute name (as in the record) to the LiveUser field it writes.
 USER_FIELDS = {
@@ -111,10 +128,13 @@ def apply_to_model(directory: Directory, cfg: Config, change: Change) -> None:
             directory.ous = directory.ous | {norm_dn(change.dn)}
         elif change.kind == "user":
             uac = UF_NORMAL_ACCOUNT | (UF_ACCOUNTDISABLE if new["disabled"] else 0)
+            if new.get("smartCardRequired"):
+                uac |= UF_SMARTCARD_REQUIRED
             directory.users[change.name] = LiveUser(
                 name=change.name,
                 dn=change.dn,
                 user_account_control=uac,
+                alt_security_identities=tuple(new.get("altSecurityIdentities", ())),
                 display_name=new["displayName"],
                 gecos=new["gecos"],
                 mail=new["mail"],
@@ -137,6 +157,16 @@ def apply_to_model(directory: Directory, cfg: Config, change: Change) -> None:
                 uac = user.user_account_control
                 uac = uac | UF_ACCOUNTDISABLE if new else uac & ~UF_ACCOUNTDISABLE
                 directory.users[change.name] = replace(user, user_account_control=uac)
+            elif change.attribute == "smartCardRequired":
+                uac = user.user_account_control
+                uac = (
+                    uac | UF_SMARTCARD_REQUIRED if new else uac & ~UF_SMARTCARD_REQUIRED
+                )
+                directory.users[change.name] = replace(user, user_account_control=uac)
+            elif change.attribute == "altSecurityIdentities":
+                directory.users[change.name] = replace(
+                    user, alt_security_identities=tuple(new)
+                )
             else:
                 field = USER_FIELDS[str(change.attribute)]
                 directory.users[change.name] = replace(user, **{field: new})
@@ -420,6 +450,121 @@ class MembershipTest(unittest.TestCase):
                 ("set", "group", "admins", "memberUid"),
             ],
         )
+
+
+def pkinit_declaration() -> dict[str, Any]:
+    """The declaration with PKINIT on: every user names a certificate file."""
+    data = declaration()
+    data["pkinit"] = {"realm": "AD.EXAMPLE.COM"}
+    for user in data["users"]:
+        user["certificateFile"] = f"/run/secrets/{user['name']}.pem"
+    return data
+
+
+def mapping_for(login: str) -> str:
+    return f"X509:<I>DC=com,DC=example,CN=Root<SR>{len(login):02X}0A"
+
+
+def all_mappings() -> dict[str, str]:
+    return {login: mapping_for(login) for login in ("alice", "bob", "carol")}
+
+
+class CertificateChangeTest(unittest.TestCase):
+    def converged(
+        self, data: dict[str, Any], mappings: dict[str, str]
+    ) -> tuple[Config, Directory]:
+        cfg = parse_config(data)
+        live = Directory()
+        for change in plan(cfg, live, mappings):
+            apply_to_model(live, cfg, change)
+        return cfg, live
+
+    def test_a_certified_user_is_created_with_the_flag_and_its_mapping(self) -> None:
+        cfg = parse_config(pkinit_declaration())
+        changes = plan(cfg, Directory(), all_mappings())
+        create = next(c for c in changes if c.action == "create" and c.name == "alice")
+        self.assertIs(new_dict(create)["smartCardRequired"], True)
+        self.assertEqual(
+            new_dict(create)["altSecurityIdentities"], [mapping_for("alice")]
+        )
+
+    def test_a_second_plan_after_applying_is_empty(self) -> None:
+        cfg, live = self.converged(pkinit_declaration(), all_mappings())
+        self.assertEqual(plan(cfg, live, all_mappings()), [])
+
+    def test_an_existing_user_gets_the_flag_and_the_mapping_as_set_changes(
+        self,
+    ) -> None:
+        cfg, live = self.converged(pkinit_declaration(), all_mappings())
+        live.users["alice"] = replace(
+            live.users["alice"],
+            user_account_control=UF_NORMAL_ACCOUNT,
+            alt_security_identities=(),
+        )
+        changes = plan(cfg, live, all_mappings())
+        self.assertEqual(
+            shape(changes),
+            [
+                ("set", "user", "alice", "altSecurityIdentities"),
+                ("set", "user", "alice", "smartCardRequired"),
+            ],
+        )
+        self.assertEqual(changes[0].new, [mapping_for("alice")])
+
+    def test_a_mapping_that_differs_is_replaced_whole(self) -> None:
+        cfg, live = self.converged(pkinit_declaration(), all_mappings())
+        live.users["alice"] = replace(
+            live.users["alice"],
+            alt_security_identities=("X509:<I>CN=Old<SR>01", mapping_for("alice")),
+        )
+        changes = plan(cfg, live, all_mappings())
+        self.assertEqual(
+            shape(changes), [("set", "user", "alice", "altSecurityIdentities")]
+        )
+        self.assertEqual(changes[0].new, [mapping_for("alice")])
+
+    def test_a_refused_existing_user_keeps_its_flag_and_mapping(self) -> None:
+        cfg, live = self.converged(pkinit_declaration(), all_mappings())
+        without_bob = {k: v for k, v in all_mappings().items() if k != "bob"}
+        live.users["bob"] = replace(live.users["bob"], alt_security_identities=())
+        changes = plan(cfg, live, without_bob)
+        touched = {c.attribute for c in changes if c.name == "bob"}
+        self.assertNotIn("altSecurityIdentities", touched)
+        self.assertNotIn("smartCardRequired", touched)
+
+    def test_a_refused_user_still_has_a_disable_applied(self) -> None:
+        data = pkinit_declaration()
+        data["users"][1]["disabled"] = True  # bob
+        cfg, live = self.converged(pkinit_declaration(), all_mappings())
+        cfg = parse_config(data)
+        without_bob = {k: v for k, v in all_mappings().items() if k != "bob"}
+        changes = plan(cfg, live, without_bob)
+        self.assertIn(("set", "user", "bob", "disabled"), shape(changes))
+
+    def test_a_refused_new_user_is_not_created_or_added_to_a_group(self) -> None:
+        cfg = parse_config(pkinit_declaration())
+        without_alice = {k: v for k, v in all_mappings().items() if k != "alice"}
+        changes = plan(cfg, Directory(), without_alice)
+        self.assertFalse(
+            any(c.kind == "user" and c.name == "alice" for c in changes),
+            "a refused new user must not be created",
+        )
+        for change in changes:
+            if change.action == "add":
+                self.assertNotIn("alice", new_items(change))
+            if change.attribute == "memberUid":
+                self.assertNotIn("alice", new_items(change))
+
+    def test_pkinit_off_plans_no_certificate_entries(self) -> None:
+        cfg = parse_config(declaration())
+        changes = plan(cfg, Directory())
+        for change in changes:
+            self.assertNotIn(
+                change.attribute, ("smartCardRequired", "altSecurityIdentities")
+            )
+            if change.action == "create" and change.kind == "user":
+                self.assertNotIn("smartCardRequired", new_dict(change))
+                self.assertNotIn("altSecurityIdentities", new_dict(change))
 
 
 if __name__ == "__main__":

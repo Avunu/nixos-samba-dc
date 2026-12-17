@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 # userAccountControl bits (MS-ADTS). Values, not imports, so this module needs no Samba.
 UF_ACCOUNTDISABLE = 0x0002
 UF_NORMAL_ACCOUNT = 0x0200
+# The account logs on with a smart card only: Kerberos password logon is refused (MS-ADTS).
+UF_SMARTCARD_REQUIRED = 0x40000
 
 
 def norm_dn(dn: str) -> str:
@@ -33,10 +35,16 @@ class LiveUser:
     login_shell: str | None = None
     unix_home: str | None = None
     gecos: str | None = None
+    # The X509 mappings in altSecurityIdentities. Only the reconciler writes them.
+    alt_security_identities: tuple[str, ...] = ()
 
     @property
     def disabled(self) -> bool:
         return bool(self.user_account_control & UF_ACCOUNTDISABLE)
+
+    @property
+    def smart_card_required(self) -> bool:
+        return bool(self.user_account_control & UF_SMARTCARD_REQUIRED)
 
 
 @dataclass(frozen=True)

@@ -20,7 +20,23 @@ let
   netbiosHost = lib.toUpper cfg.hostName;
 
   tlsDir = "${cfg.stateDir}/private/tls";
+  # The HTTP service's keytab for authentik (authentik.keytabFile). Re-exported on every start.
+  authentikKeytab = "${cfg.stateDir}/private/authentik/http.keytab";
   ldapiPath = "${cfg.stateDir}/private/ldap_priv/ldapi";
+
+  # A PKINIT file path: absolute, with no comma (the FILE: keystore splits on commas) and no
+  # whitespace (so no value can break the krb5.conf line).
+  pkinitPath = lib.types.strMatching "/[^,[:space:]]+";
+  # Every PKINIT file and user certificate that is set, for the store and tlsDir assertions.
+  pkinitPaths = lib.filter (path: path != null) (
+    [
+      cfg.pkinit.caFile
+      cfg.pkinit.kdcCertificate
+      cfg.pkinit.kdcKey
+      cfg.pkinit.revocationList
+    ]
+    ++ map (user: user.certificateFile) users
+  );
   # The privileged socket. Its path is percent-encoded into the ldapi URL.
   ldapiUrl = "ldapi://" + lib.replaceStrings [ "/" ] [ "%2F" ] ldapiPath;
 
@@ -93,58 +109,88 @@ let
   # The declared directory, in the shape the reconciler reads. Groups
   # and users are in name order, because attribute sets iterate in that order. Membership
   # is declared on the group or on the user; the reconciler takes the union.
+  # The optional keys are emitted only when set, so with PKINIT off the file is unchanged. The realm
+  # is domain.realm, the one realm option: the reconciler checks each certificate's UPN against it.
   reconcileConfig = pkgs.writeText "samba-dc-reconcile.json" (
-    builtins.toJSON {
-      inherit baseDn;
-      groups = lib.mapAttrsToList (name: group: {
-        inherit (group) description gidNumber;
-        inherit name;
-        members = lib.sort (a: b: a < b) (lib.unique group.members);
-      }) cfg.groups;
-      schema = 1;
-      users = lib.mapAttrsToList (name: user: {
-        inherit (user)
-          disabled
-          displayName
-          gidNumber
-          loginShell
-          mail
-          uidNumber
-          unixHome
-          ;
-        inherit name;
-        groups = lib.sort (a: b: a < b) (lib.unique user.groups);
-      }) cfg.users;
-      usersOu = cfg.domain.usersOu;
-    }
+    builtins.toJSON (
+      {
+        inherit baseDn;
+        groups = lib.mapAttrsToList (name: group: {
+          inherit (group) description gidNumber;
+          inherit name;
+          members = lib.sort (a: b: a < b) (lib.unique group.members);
+        }) cfg.groups;
+        schema = 1;
+        users = lib.mapAttrsToList (
+          name: user:
+          {
+            inherit (user)
+              disabled
+              displayName
+              gidNumber
+              loginShell
+              mail
+              uidNumber
+              unixHome
+              ;
+            inherit name;
+            groups = lib.sort (a: b: a < b) (lib.unique user.groups);
+          }
+          // lib.optionalAttrs (user.certificateFile != null) {
+            inherit (user) certificateFile;
+          }
+        ) cfg.users;
+        usersOu = cfg.domain.usersOu;
+      }
+      // lib.optionalAttrs cfg.pkinit.enable {
+        pkinit = {
+          realm = lib.toUpper cfg.domain.realm;
+        }
+        // lib.optionalAttrs (cfg.pkinit.revocationList != null) {
+          revocationList = cfg.pkinit.revocationList;
+        };
+      }
+    )
   );
 
   # What the admin steps need. It names files that hold secrets, and it holds no secret.
   adminConfig = pkgs.writeText "samba-dc-admin.json" (
-    builtins.toJSON {
-      inherit baseDn ldapiPath smbConf;
-      inherit (cfg)
-        adminPasswordFile
-        hostIp
-        hostName
-        stateDir
-        ;
-      baseSchema = cfg.domain.baseSchema;
-      bindAccount = cfg.resetRight.bindAccount;
-      bindPasswordFile = cfg.resetRight.bindPasswordFile;
-      functionLevel = cfg.domain.functionLevel;
-      netbiosName = lib.toUpper cfg.domain.netbiosName;
-      passwordPolicy = {
-        complexity = cfg.passwordPolicy.complexity;
-        lockoutDuration = cfg.passwordPolicy.lockoutDuration;
-        lockoutThreshold = cfg.passwordPolicy.lockoutThreshold;
-        maxAgeDays = cfg.passwordPolicy.maxAgeDays;
-        minLength = cfg.passwordPolicy.minLength;
-      };
-      realm = lib.toUpper cfg.domain.realm;
-      resetScopeDn = cfg.resetRight.scopeDn;
-      usersOu = cfg.domain.usersOu;
-    }
+    builtins.toJSON (
+      {
+        inherit baseDn ldapiPath smbConf;
+        inherit (cfg)
+          adminPasswordFile
+          hostIp
+          hostName
+          stateDir
+          ;
+        baseSchema = cfg.domain.baseSchema;
+        bindAccount = cfg.resetRight.bindAccount;
+        bindPasswordFile = cfg.resetRight.bindPasswordFile;
+        functionLevel = cfg.domain.functionLevel;
+        netbiosName = lib.toUpper cfg.domain.netbiosName;
+        passwordPolicy = {
+          complexity = cfg.passwordPolicy.complexity;
+          lockoutDuration = cfg.passwordPolicy.lockoutDuration;
+          lockoutThreshold = cfg.passwordPolicy.lockoutThreshold;
+          maxAgeDays = cfg.passwordPolicy.maxAgeDays;
+          minLength = cfg.passwordPolicy.minLength;
+        };
+        realm = lib.toUpper cfg.domain.realm;
+        resetScopeDn = cfg.resetRight.scopeDn;
+        usersOu = cfg.domain.usersOu;
+      }
+      # Only with authentik.enable, so the file is unchanged without it.
+      // lib.optionalAttrs cfg.authentik.enable {
+        authentik = {
+          bindAccount = cfg.authentik.bindAccount;
+          bindPasswordFile = cfg.authentik.bindPasswordFile;
+          hostName = cfg.authentik.hostName;
+          keytabFile = authentikKeytab;
+          serviceAccount = cfg.authentik.serviceAccount;
+        };
+      }
+    )
   );
 
   # Provisioning and configuration, in Python, on Samba's bindings. The script is written
@@ -153,7 +199,8 @@ let
     """nixos-samba-dc: the DC's admin steps, run by systemd.
 
         samba-dc-admin.py provision CONFIG   once: create the domain
-        samba-dc-admin.py configure CONFIG   on every start: policy, OU, bind account, reset right
+        samba-dc-admin.py configure CONFIG   on every start: policy, OU, bind account, reset right,
+                                             and authentik's accounts and keytab
 
     CONFIG is the JSON that modules/server.nix renders. It names files that hold secrets, and
     it holds no secret. The admin password is read from its file and given to
@@ -164,6 +211,7 @@ let
     import logging
     import os
     import re
+    import secrets
     import stat
     import subprocess
     import sys
@@ -190,6 +238,10 @@ let
     # User-Force-Change-Password, the reset right, on user objects only.
     RESET_RIGHT = "00299570-246d-11d0-a768-00aa006e0529"
     USER_CLASS = "bf967aba-0de6-11d0-a285-00aa003049e2"
+    # userAccountControl: the password never expires (the service account's keys are in a keytab).
+    UF_DONT_EXPIRE_PASSWD = 0x10000
+    # msDS-SupportedEncryptionTypes: AES128 and AES256 only, so the KDC issues no RC4 ticket.
+    AES_ONLY = 0x18
     # The ADPREP level for each base schema, as samba-tool passes it. 2008 R2 skips adprep.
     ADPREP = {
         "2008_R2": None,
@@ -340,14 +392,93 @@ let
             parent = dn
 
 
-    def ensure_bind_account(cfg, db):
-        """The bind account is created once, with the password from its file.
+    def ensure_bind_account(db, name, password_file):
+        """A bind account is created once, with the password from its file.
         Its password is not changed afterwards: rotate it by hand."""
-        name = cfg["bindAccount"]
         dn, _ = find_account(db, name)
         if dn is None:
-            db.newuser(name, read_secret(cfg["bindPasswordFile"]))
+            db.newuser(name, read_secret(password_file))
             log.info("created the bind account %s", name)
+
+
+    def ensure_service_principal(db, name, spn):
+        """The account that holds authentik's HTTP principal. It is created once, with a random
+        password that nobody keeps: its keys reach authentik only in the keytab. Its SPN, its
+        encryption types and its never-expiring password are set on every start."""
+        base = db.get_default_basedn()
+        holders = db.search(
+            base=base,
+            scope=ldb.SCOPE_SUBTREE,
+            expression=f"(servicePrincipalName={ldb.binary_encode(spn)})",
+            attrs=["sAMAccountName"],
+        )
+        others = [
+            str(msg["sAMAccountName"][0])
+            for msg in holders
+            if str(msg["sAMAccountName"][0]).lower() != name.lower()
+        ]
+        if others:
+            raise SystemExit(
+                f"nixos-samba-dc: the SPN {spn} is already held by {', '.join(others)}, not {name}"
+            )
+        dn, _ = find_account(db, name)
+        if dn is None:
+            # The prefix meets the complexity rule whatever the random part holds.
+            db.newuser(name, "Aa1-" + secrets.token_urlsafe(32))
+            log.info("created the service account %s", name)
+            dn, _ = find_account(db, name)
+        res = db.search(
+            base=dn,
+            scope=ldb.SCOPE_BASE,
+            attrs=["servicePrincipalName", "msDS-SupportedEncryptionTypes", "userAccountControl"],
+        )[0]
+        current_spns = sorted(str(value) for value in res.get("servicePrincipalName", []))
+        enctypes = int(str(res["msDS-SupportedEncryptionTypes"][0])) if "msDS-SupportedEncryptionTypes" in res else None
+        uac = int(str(res["userAccountControl"][0]))
+        msg = ldb.Message()
+        msg.dn = ldb.Dn(db, dn)
+        if current_spns != [spn]:
+            msg["servicePrincipalName"] = ldb.MessageElement(
+                [spn], ldb.FLAG_MOD_REPLACE, "servicePrincipalName"
+            )
+        if enctypes != AES_ONLY:
+            msg["msDS-SupportedEncryptionTypes"] = ldb.MessageElement(
+                [str(AES_ONLY)], ldb.FLAG_MOD_REPLACE, "msDS-SupportedEncryptionTypes"
+            )
+        if not uac & UF_DONT_EXPIRE_PASSWD:
+            msg["userAccountControl"] = ldb.MessageElement(
+                [str(uac | UF_DONT_EXPIRE_PASSWD)], ldb.FLAG_MOD_REPLACE, "userAccountControl"
+            )
+        if len(msg) > 0:
+            db.modify(msg)
+            log.info("set the SPN %s on %s, with AES only", spn, name)
+
+
+    def export_keytab(cfg, spn, path):
+        """Export the principal's keys to a fresh keytab, then move it into place. exportkeytab
+        appends to an existing file, so it writes a new one each time. Mode 0600, root."""
+        directory = os.path.dirname(path)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+        fresh = path + ".new"
+        if os.path.exists(fresh):
+            os.unlink(fresh)
+        old = os.umask(0o077)
+        try:
+            samba_tool(cfg, "domain", "exportkeytab", fresh, f"--principal={spn}")
+        finally:
+            os.umask(old)
+        os.chmod(fresh, 0o600)
+        os.replace(fresh, path)
+        log.info("exported the keytab for %s to %s", spn, path)
+
+
+    def ensure_authentik(cfg, db):
+        authentik = cfg["authentik"]
+        ensure_bind_account(db, authentik["bindAccount"], authentik["bindPasswordFile"])
+        spn = f"HTTP/{authentik['hostName']}"
+        ensure_service_principal(db, authentik["serviceAccount"], spn)
+        export_keytab(cfg, spn, authentik["keytabFile"])
 
 
     def ensure_reset_right(cfg, db):
@@ -376,8 +507,10 @@ let
         apply_policy(cfg)
         ensure_ou(db, cfg["usersOu"], cfg["baseDn"])
         if cfg["resetScopeDn"] is not None:
-            ensure_bind_account(cfg, db)
+            ensure_bind_account(db, cfg["bindAccount"], cfg["bindPasswordFile"])
             ensure_reset_right(cfg, db)
+        if "authentik" in cfg:
+            ensure_authentik(cfg, db)
         return 0
 
 
@@ -434,6 +567,37 @@ let
     '';
   };
 
+  # The PKINIT files, checked before the DC starts (lib/pkinit-check.sh). A refusal stops the unit,
+  # and a warning does not. Used only when pkinit.enable is on.
+  pkinitCheck = import ../lib/pkinit-check.nix { inherit pkgs; };
+  pkinitCheckCommand = lib.concatStringsSep " " (
+    [
+      "${pkinitCheck}/bin/samba-dc-pkinit-check"
+      cfg.pkinit.kdcCertificate
+      cfg.pkinit.kdcKey
+      cfg.pkinit.caFile
+    ]
+    ++ lib.optional (cfg.pkinit.revocationList != null) cfg.pkinit.revocationList
+  );
+
+  # The KDC reads its PKINIT settings from [kdc] in the file named by KRB5_CONFIG. Setting KRB5_CONFIG
+  # replaces /etc/krb5.conf for the samba process, so this file holds only [kdc]. It holds paths and
+  # no key.
+  pkinitKrb5Conf = pkgs.writeText "krb5-pkinit.conf" (
+    lib.concatStringsSep "\n" (
+      [
+        "[kdc]"
+        "  enable-pkinit = true"
+        "  pkinit_identity = FILE:${cfg.pkinit.kdcCertificate},${cfg.pkinit.kdcKey}"
+        "  pkinit_anchors = FILE:${cfg.pkinit.caFile}"
+      ]
+      ++ lib.optional (
+        cfg.pkinit.revocationList != null
+      ) "  pkinit_revoke = FILE:${cfg.pkinit.revocationList}"
+    )
+    + "\n"
+  );
+
   # The ACME sync: copy the renewed files into private/tls, then reload the
   # certificate in the running DC. Nothing is restarted. cert.pem carries the full chain
   # (the leaf and the intermediates), and ca.pem is the trust store.
@@ -485,8 +649,34 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = !cfg.authelia.enable;
-        message = "services.samba-dc.server.authelia.enable: not implemented yet";
+        assertion =
+          !cfg.authentik.enable || (cfg.authentik.hostName != null && cfg.authentik.bindPasswordFile != null);
+        message = "services.samba-dc.server.authentik.enable needs authentik.hostName and authentik.bindPasswordFile";
+      }
+      {
+        assertion = validName cfg.authentik.bindAccount && validName cfg.authentik.serviceAccount;
+        message = "services.samba-dc.server.authentik.bindAccount and serviceAccount must be POSIX login names: lower case, a letter first, at most 20 of [a-z0-9._-]";
+      }
+      {
+        # Each account is its own: a shared one would carry the other's password or keys.
+        assertion =
+          !cfg.authentik.enable
+          || allUnique (
+            [
+              cfg.authentik.bindAccount
+              cfg.authentik.serviceAccount
+            ]
+            ++ lib.optional (cfg.resetRight.scopeDn != null) cfg.resetRight.bindAccount
+            ++ lib.attrNames cfg.users
+          );
+        message = "services.samba-dc.server.authentik.bindAccount and serviceAccount must differ from each other, from resetRight.bindAccount and from every declared user";
+      }
+      {
+        assertion =
+          !cfg.authentik.enable
+          || cfg.authentik.bindPasswordFile == null
+          || !lib.hasPrefix "/nix/store/" cfg.authentik.bindPasswordFile;
+        message = "services.samba-dc.server.authentik.bindPasswordFile must not be in the Nix store, which is world-readable";
       }
       {
         assertion = cfg.adminPasswordFile != null;
@@ -566,6 +756,34 @@ in
           || (config.networking.firewall.backend == "nftables" && config.networking.nftables.enable);
         message = "services.samba-dc.server.firewall.enable needs networking.firewall.backend = \"nftables\" and networking.nftables.enable = true: another setting drops the rule";
       }
+      {
+        assertion =
+          !cfg.pkinit.enable
+          || (cfg.pkinit.kdcCertificate != null && cfg.pkinit.kdcKey != null && cfg.pkinit.caFile != null);
+        message = "services.samba-dc.server.pkinit.enable needs pkinit.kdcCertificate, pkinit.kdcKey and pkinit.caFile";
+      }
+      {
+        assertion = lib.all (path: !lib.hasPrefix "/nix/store/" path) pkinitPaths;
+        message = "services.samba-dc.server.pkinit and users.*.certificateFile must not be in the Nix store, which is world-readable";
+      }
+      {
+        # The ACME sync rewrites key.pem, cert.pem and ca.pem in tlsDir, so no PKINIT file may lie there.
+        assertion = lib.all (path: !lib.hasPrefix "${tlsDir}/" path) pkinitPaths;
+        message = "services.samba-dc.server.pkinit and users.*.certificateFile must not lie under ${tlsDir}, where the TLS sync rewrites the files";
+      }
+      {
+        # A password set on a smart-card account reopens password logon (the reset right sets passwords).
+        assertion = !cfg.pkinit.enable || cfg.resetRight.scopeDn == null;
+        message = "services.samba-dc.server.pkinit.enable needs resetRight.scopeDn = null, because a password set on a smart-card account reopens password logon";
+      }
+      {
+        assertion = !cfg.pkinit.enable || lib.all (user: user.certificateFile != null) users;
+        message = "services.samba-dc.server.pkinit.enable needs users.*.certificateFile for every user, so that no account is left without a credential";
+      }
+      {
+        assertion = cfg.pkinit.enable || lib.all (user: user.certificateFile == null) users;
+        message = "services.samba-dc.server.users.*.certificateFile needs pkinit.enable: with it off, the certificate would be ignored";
+      }
     ];
 
     environment.etc."samba/smb.conf".source = smbConf;
@@ -606,9 +824,20 @@ in
         description = "Samba Active Directory domain controller (nixos-samba-dc)";
         requires = [ "samba-dc-provision.service" ];
         serviceConfig = {
-          Environment = [ "SMB_CONF_PATH=${smbConf}" ];
+          Environment = [
+            "SMB_CONF_PATH=${smbConf}"
+          ]
+          ++ lib.optional cfg.pkinit.enable "KRB5_CONFIG=${pkinitKrb5Conf}";
           ExecStart = "${cfg.package}/sbin/samba --foreground --no-process-group -s ${smbConf}";
-          ExecStartPre = "${tlsCheck}/bin/samba-dc-tls-check ${tlsDir}";
+          # With PKINIT off this is the single string it was before, so the unit is unchanged.
+          ExecStartPre =
+            if cfg.pkinit.enable then
+              [
+                "${tlsCheck}/bin/samba-dc-tls-check ${tlsDir}"
+                pkinitCheckCommand
+              ]
+            else
+              "${tlsCheck}/bin/samba-dc-tls-check ${tlsDir}";
           LimitNOFILE = 16384;
           Restart = "on-abnormal";
           RestartSec = 5;
@@ -619,7 +848,7 @@ in
       };
       samba-dc-configure = {
         after = [ "samba-dc.service" ];
-        description = "Apply the nixos-samba-dc password policy, OU, bind account and reset right";
+        description = "Apply the nixos-samba-dc password policy, OU, bind accounts, reset right and authentik keytab";
         path = [ cfg.package ];
         serviceConfig = {
           Environment = adminEnv;
@@ -673,17 +902,54 @@ in
     ];
   };
 
+  # The authelia stub never worked: authentik (authentik.enable, nixosModules.authentik) replaces it.
+  imports = [
+    (lib.mkRemovedOptionModule [ "services" "samba-dc" "server" "authelia" "enable" ]
+      "Sign-in through Authelia was a stub and is removed. Use services.samba-dc.server.authentik with nixosModules.authentik."
+    )
+  ];
+
   options.services.samba-dc.server = {
     adminPasswordFile = lib.mkOption {
       default = null;
       description = "The file that holds the DC's admin password. Read by provisioning only, never on a command line, never in the store.";
       type = lib.types.nullOr lib.types.str;
     };
-    authelia = {
+    authentik = {
+      bindAccount = lib.mkOption {
+        default = "svc-authentik";
+        description = "The account authentik's LDAP source binds as, to sync users and groups. It is created once with the password in bindPasswordFile, and is given no right beyond what every authenticated user has: it reads the directory and writes nothing.";
+        type = lib.types.str;
+      };
+      bindPasswordFile = lib.mkOption {
+        default = null;
+        description = "A file holding bindAccount's password, outside the Nix store. Read when the account is created, and by authentik (nixosModules.authentik) on each start. Required with authentik.enable.";
+        type = lib.types.nullOr lib.types.str;
+      };
       enable = lib.mkOption {
         default = false;
-        description = "Sign-in through Authelia. Not implemented yet.";
+        description = "Prepare the DC for authentik: a read-only bind account for its LDAP source, and an account holding the HTTP/<hostName> service principal, whose keys are exported to keytabFile on every start for its Kerberos (SPNEGO) source. nixosModules.authentik wires authentik itself on the same host.";
         type = lib.types.bool;
+      };
+      hostName = lib.mkOption {
+        default = null;
+        description = "The name users reach authentik at, such as auth.example.com. Browsers ask the KDC for a ticket to HTTP/<hostName>, so this must be the name in the address bar, not the host's own name.";
+        example = "auth.example.com";
+        type = lib.types.nullOr (
+          lib.types.strMatching "[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
+        );
+      };
+      keytabFile = lib.mkOption {
+        default = authentikKeytab;
+        defaultText = lib.literalExpression ''"''${stateDir}/private/authentik/http.keytab"'';
+        description = "Where the DC writes the keytab of HTTP/<hostName>: mode 0600, owned by root, rewritten on every start of samba-dc-configure. Read only.";
+        readOnly = true;
+        type = lib.types.str;
+      };
+      serviceAccount = lib.mkOption {
+        default = "svc-authentik-http";
+        description = "The account that holds the HTTP/<hostName> service principal. It has a random password that nobody keeps, AES keys only, and a password that never expires.";
+        type = lib.types.str;
       };
     };
     dns = {
@@ -806,6 +1072,33 @@ in
         type = lib.types.int;
       };
     };
+    pkinit = {
+      caFile = lib.mkOption {
+        default = null;
+        description = "The trust anchors for PKINIT: the PEM CA certificates that sign kdcCertificate and the user certificates. A file outside the Nix store and outside private/tls, where the TLS sync rewrites ca.pem. Read when the DC starts.";
+        type = lib.types.nullOr pkinitPath;
+      };
+      enable = lib.mkOption {
+        default = false;
+        description = "Log on with smart-card certificates over PKINIT. On: the KDC serves PKINIT with the identity below, and every user the module declares logs on with a certificate only (UF_SMARTCARD_REQUIRED), with no password. Off: nothing about PKINIT is rendered or checked, and the DC is unchanged.";
+        type = lib.types.bool;
+      };
+      kdcCertificate = lib.mkOption {
+        default = null;
+        description = "The KDC's certificate: a PEM file outside the Nix store, read when the DC starts. The first certificate is the leaf, and intermediates may follow it. The leaf needs the id-pkinit-KPKdc extended key usage (1.3.6.1.5.2.3.5), which Heimdal clients refuse without, and the id-pkinit-san name krbtgt/<realm>@<realm> (Heimdal clients refuse a certificate without it; MIT clients do not check it). The start check checks neither. A Let's Encrypt certificate is expected not to carry it (inferred, not checked against the Let's Encrypt profile), so the KDC needs a separate certificate. The start check refuses a certificate outside its validity period.";
+        type = lib.types.nullOr pkinitPath;
+      };
+      kdcKey = lib.mkOption {
+        default = null;
+        description = "The private key of kdcCertificate: an unencrypted RSA key of 2048 bits or more, in PEM, mode 0600 and owned by root, outside the Nix store. RSA is the only identity key type this build accepts (inferred from its ECDSA failure; not confirmed on hardware).";
+        type = lib.types.nullOr pkinitPath;
+      };
+      revocationList = lib.mkOption {
+        default = null;
+        description = "A PEM certificate revocation list, signed by a certificate in caFile, and issued by the CA that issues the user certificates. With a list set, the KDC refuses a certificate whose revocation status it cannot determine, so the list must cover each user certificate's issuer. Null checks no revocation. The KDC reads the list when it starts, so a new list needs a restart (inferred).";
+        type = lib.types.nullOr pkinitPath;
+      };
+    };
     reconcile = {
       dryRun = lib.mkOption {
         default = false;
@@ -890,12 +1183,17 @@ in
     };
     users = lib.mkOption {
       default = { };
-      description = "Staff accounts, declared here. Each is created in usersOu, with a generated password that nobody keeps.";
+      description = "Staff accounts, declared here. Each is created in usersOu. Without pkinit.enable, with a generated password that nobody keeps; with it, with a smart-card certificate and no password.";
       type = lib.types.attrsOf (
         lib.types.submodule (
           { name, ... }:
           {
             options = {
+              certificateFile = lib.mkOption {
+                default = null;
+                description = "The user's smart-card certificate: a PEM file outside the Nix store, read by the reconciler on each run. Its UPN must be <login>@<realm>, and it needs the clientAuth and smart-card logon extended key usages and an RSA key of 2048 bits or more. Required when pkinit.enable is on; must be null when it is off.";
+                type = lib.types.nullOr pkinitPath;
+              };
               disabled = lib.mkOption {
                 default = false;
                 description = "A disabled account signs in to nothing.";

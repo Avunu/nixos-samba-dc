@@ -14,21 +14,48 @@ Running the plan again after the changes are applied gives an empty list.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from samba_dc.config import Config, Group, User
 from samba_dc.model import Change, Directory, norm_dn
 
 
-def plan(config: Config, live: Directory) -> list[Change]:
-    """Every change that is still missing from `live`, in the order it must be applied."""
+def plan(
+    config: Config, live: Directory, mappings: Mapping[str, str] | None = None
+) -> list[Change]:
+    """Every change that is still missing from `live`, in the order it must be applied.
+
+    `mappings` is the altSecurityIdentities value for each user whose smart-card certificate
+    passed (certificate.read_all). A user who names a certificate but is not in `mappings` had it
+    refused, so nothing about that user's certificate, mapping or flag is written. A refused user
+    who does not exist yet is not created and is not added to a group. Every other change still
+    applies, so refusing one certificate never blocks a change to another account.
+    """
+    mappings = mappings or {}
+    refused = _refused_new_users(config, live, mappings)
     changes: list[Change] = []
     changes.extend(_plan_ou(config, live))
     for group in config.groups:
         changes.extend(_plan_group(config, live, group))
     for user in config.users:
-        changes.extend(_plan_user(config, live, user))
+        if user.name not in refused:
+            changes.extend(_plan_user(config, live, user, mappings))
     for group in config.groups:
-        changes.extend(_plan_members(config, live, group))
+        changes.extend(_plan_members(config, live, group, refused))
     return changes
+
+
+def _refused_new_users(
+    config: Config, live: Directory, mappings: Mapping[str, str]
+) -> frozenset[str]:
+    """Users that name a certificate which was refused, and that do not exist yet."""
+    return frozenset(
+        user.name
+        for user in config.users
+        if user.certificate_file is not None
+        and user.name not in mappings
+        and user.name not in live.users
+    )
 
 
 def _plan_ou(config: Config, live: Directory) -> list[Change]:
@@ -60,7 +87,9 @@ def _plan_group(config: Config, live: Directory, group: Group) -> list[Change]:
     return _attribute_changes("group", group.name, current.dn, wanted, actual)
 
 
-def _plan_user(config: Config, live: Directory, user: User) -> list[Change]:
+def _plan_user(
+    config: Config, live: Directory, user: User, mappings: Mapping[str, str]
+) -> list[Change]:
     # gecos is the display name. The contract has no separate field for it.
     wanted: dict[str, object] = {
         "disabled": user.disabled,
@@ -72,6 +101,12 @@ def _plan_user(config: Config, live: Directory, user: User) -> list[Change]:
         "uidNumber": user.uid_number,
         "unixHomeDirectory": user.unix_home,
     }
+    # A user with an accepted certificate logs on with it alone: the flag, and one mapping
+    # that replaces whatever altSecurityIdentities held.
+    certified = user.name in mappings
+    if certified:
+        wanted["altSecurityIdentities"] = [mappings[user.name]]
+        wanted["smartCardRequired"] = True
     current = live.users.get(user.name)
     if current is None:
         return [
@@ -93,11 +128,18 @@ def _plan_user(config: Config, live: Directory, user: User) -> list[Change]:
         "uidNumber": current.uid_number,
         "unixHomeDirectory": current.unix_home,
     }
+    if certified:
+        actual["altSecurityIdentities"] = sorted(current.alt_security_identities)
+        actual["smartCardRequired"] = current.smart_card_required
     return _attribute_changes("user", user.name, current.dn, wanted, actual)
 
 
-def _plan_members(config: Config, live: Directory, group: Group) -> list[Change]:
-    logins = config.member_logins(group)
+def _plan_members(
+    config: Config, live: Directory, group: Group, refused: frozenset[str]
+) -> list[Change]:
+    logins = frozenset(
+        login for login in config.member_logins(group) if login not in refused
+    )
     current = live.groups.get(group.name)
     if current is None:
         group_dn = config.group_dn(group.name)

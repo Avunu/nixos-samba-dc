@@ -4,7 +4,10 @@
 
 Exit codes:
     0  converged: nothing was pending, or every pending change was applied
-    1  error: the config is invalid, the DC cannot be read, or a change failed
+    1  error: the config is invalid, the DC cannot be read, a change failed, or a user's
+       certificate is refused. A refused certificate is not written: a new user with one is
+       not created, and an existing user keeps its mapping and flag. Every other change still
+       applies, and a live run exits 1 after applying them.
     2  changes pending on a dry run (nothing was written)
 
 stdout holds one JSON object per change, and nothing else. stderr holds error text.
@@ -16,7 +19,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -92,10 +96,14 @@ def _run(config: Config, args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 -- any failure to reach the DC is exit 1
         return _fail(f"cannot read the directory: {_describe(exc)}")
 
-    changes = plan(config, live)
+    mappings, refusals = _certificate_mappings(config)
+    changes = plan(config, live, mappings)
     if args.dry_run:
         for change in changes:
             _emit(change.record(applied=False))
+        _report_refusals(refusals)
+        if refusals:
+            return EXIT_ERROR
         return EXIT_PENDING if changes else EXIT_CONVERGED
 
     applier = directory.Applier(db, config, live)
@@ -105,7 +113,25 @@ def _run(config: Config, args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001 -- a failed change stops the run with exit 1
             return _fail(f"{_label(change)} failed: {_describe(exc)}")
         _emit(change.record(applied=True))
-    return EXIT_CONVERGED
+    # Every other change has been applied. A refused certificate leaves its own user as it
+    # was, and the run still reports it, so the unit fails until the certificate is fixed.
+    _report_refusals(refusals)
+    return EXIT_ERROR if refusals else EXIT_CONVERGED
+
+
+def _certificate_mappings(config: Config) -> tuple[Mapping[str, str], list[str]]:
+    """Read each declared certificate (certificate.py). Imports cryptography only when a user
+    names a certificate, so a declaration without one needs no cryptography."""
+    if not any(user.certificate_file is not None for user in config.users):
+        return {}, []
+    from samba_dc import certificate
+
+    return certificate.read_all(config, datetime.now(UTC))
+
+
+def _report_refusals(refusals: list[str]) -> None:
+    for refusal in refusals:
+        print(f"{PROG}: certificate refused: {refusal}", file=sys.stderr)
 
 
 def _emit(record: dict[str, object]) -> None:

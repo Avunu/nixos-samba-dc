@@ -7,9 +7,11 @@ Transport: the privileged ldapi socket, ldap_priv/ldapi, under the DC's
 private directory, bound with the system session. The non-privileged socket gives root
 an anonymous session that cannot write.
 
-Passwords: a new user gets a generated password. It goes to samdb.newuser and nowhere
-else. It is not kept, logged or written to the output. Existing users are never given
-a password (samdb.setpassword clears the disabled flags).
+Passwords: a new user gets a generated password, which goes to samdb.newuser and nowhere
+else. It is not kept, logged or written to the output. A new user who has a smart-card
+certificate gets no password at all: it is created with UF_SMARTCARD_REQUIRED and no
+password is passed to samdb.newuser. Existing users are never given a
+password (samdb.setpassword clears the disabled flags).
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from samba_dc.config import Config
 from samba_dc.model import (
     UF_ACCOUNTDISABLE,
     UF_NORMAL_ACCOUNT,
+    UF_SMARTCARD_REQUIRED,
     Change,
     Directory,
     LiveGroup,
@@ -48,6 +51,7 @@ USER_ATTRIBUTES = [
     "unixHomeDirectory",
     "gecos",
     "userAccountControl",
+    "altSecurityIdentities",
 ]
 GROUP_ATTRIBUTES = ["sAMAccountName", "description", "gidNumber", "member", "memberUid"]
 
@@ -110,6 +114,9 @@ def read_directory(db: SamDB, base_dn: str) -> Directory:
             login_shell=_value(msg, "loginShell"),
             unix_home=_value(msg, "unixHomeDirectory"),
             gecos=_value(msg, "gecos"),
+            alt_security_identities=tuple(
+                sorted(_values(msg, "altSecurityIdentities"))
+            ),
         )
 
     groups: dict[str, LiveGroup] = {}
@@ -166,7 +173,12 @@ class Applier:
 
     def _create_user(self, change: Change) -> None:
         attrs = _attributes(change)
-        password = secrets.token_urlsafe(GENERATED_PASSWORD_BYTES)
+        # A user with a certificate is created with no password at all: samdb.newuser sets
+        # UF_SMARTCARD_REQUIRED and skips the password, so none is kept and none is set.
+        smart_card = attrs.get("smartCardRequired") is True
+        password = (
+            None if smart_card else secrets.token_urlsafe(GENERATED_PASSWORD_BYTES)
+        )
         # newuser with a password leaves the account enabled, with pwdLastSet set.
         self._db.newuser(
             change.name,
@@ -179,11 +191,18 @@ class Applier:
             loginshell=_str_value(attrs["loginShell"]),
             unixhome=_str_value(attrs["unixHomeDirectory"]),
             setpassword=True,
+            smartcard_required=smart_card,
         )
         self._user_dns[change.name] = change.dn
         self._replace(change.dn, "displayName", _str_value(attrs["displayName"]))
         if attrs["disabled"] is True:
-            self._write_uac(change.dn, disable=True)
+            self._write_uac(change.dn, UF_ACCOUNTDISABLE, on=True)
+        if "altSecurityIdentities" in attrs:
+            self._set_values(
+                change.dn,
+                "altSecurityIdentities",
+                [_str_value(item) for item in _list(attrs["altSecurityIdentities"])],
+            )
 
     def _create_group(self, change: Change) -> None:
         attrs = _attributes(change)
@@ -199,8 +218,10 @@ class Applier:
         if change.attribute is None:
             raise ValueError("a set needs an attribute")
         if change.attribute == "disabled":
-            self._write_uac(change.dn, disable=bool(change.new))
-        elif change.attribute == "memberUid":
+            self._write_uac(change.dn, UF_ACCOUNTDISABLE, on=bool(change.new))
+        elif change.attribute == "smartCardRequired":
+            self._write_uac(change.dn, UF_SMARTCARD_REQUIRED, on=bool(change.new))
+        elif change.attribute in ("memberUid", "altSecurityIdentities"):
             self._set_values(
                 change.dn,
                 change.attribute,
@@ -216,17 +237,15 @@ class Applier:
             member_dns.append(self._user_dns.get(login) or self._config.user_dn(login))
         self._modify(change.dn, "member", member_dns, ldb.FLAG_MOD_ADD)
 
-    def _write_uac(self, dn: str, *, disable: bool) -> None:
-        """Set or clear the disabled bit, keeping every other bit of userAccountControl."""
+    def _write_uac(self, dn: str, bit: int, *, on: bool) -> None:
+        """Set or clear one userAccountControl bit, keeping every other bit."""
         res = self._db.search(
             base=dn, scope=ldb.SCOPE_BASE, attrs=["userAccountControl"]
         )
         current = _int(res[0], "userAccountControl")
         if current is None:
             current = UF_NORMAL_ACCOUNT
-        wanted = (
-            (current | UF_ACCOUNTDISABLE) if disable else (current & ~UF_ACCOUNTDISABLE)
-        )
+        wanted = (current | bit) if on else (current & ~bit)
         self._replace(dn, "userAccountControl", str(wanted))
 
     def _replace(self, dn: str, attribute: str, value: str) -> None:

@@ -76,10 +76,15 @@ jobs:
       # for a repository that is not registered there. `kvm` stays at its default (on): the
       # installer adds the udev rule so the daemon advertises the `kvm` system feature the VM
       # tests need.
+      # The nix-community cache serves authentik's build (authentik-nix), which the
+      # server-authentik and authentik-assertions checks need; without it the build is from source.
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         if: runner.environment == 'github-hosted'
         with:
           determinate: false
+          extra-conf: |
+            extra-substituters = https://nix-community.cachix.org
+            extra-trusted-public-keys = nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=
 
       # Backs /nix/store with the GitHub Actions cache on hosted runners. Fork pull requests get
       # a read-only token and degrade to pull-only on their own.

@@ -1,9 +1,9 @@
 ---
 title: Operations
 description: Certificates and renewal, the password policy, the reset right for a sign-in service, the state directory, and what to do when a unit fails.
-order: 3
+order: 4
 tags: [operations, tls, password-policy, troubleshooting]
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 ## Certificates
@@ -31,7 +31,7 @@ The minimum age stays 0 so that a user can change a password that was just reset
 
 ## The reset right
 
-A sign-in service such as Authelia needs to reset staff passwords, and nothing else. Set `resetRight.scopeDn` and nixos-samba-dc creates a bind account (`resetRight.bindAccount`, by default `svc-authelia`) with the password in `resetRight.bindPasswordFile`, and grants it the reset-password right on user objects under that OU:
+A password-reset service needs to reset staff passwords, and nothing else. Set `resetRight.scopeDn` and nixos-samba-dc creates a bind account (`resetRight.bindAccount`, by default `svc-authelia`) with the password in `resetRight.bindPasswordFile`, and grants it the reset-password right on user objects under that OU:
 
 ```nix
 services.samba-dc.server.resetRight = {
@@ -58,7 +58,9 @@ Provisioning records the realm and NetBIOS name in `<stateDir>/samba-dc-identity
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Evaluation fails with "not implemented yet" | `nixosModules.client` or `server.authelia.enable` is on. Both are stubs; turn them off. |
+| Evaluation fails: "Sign-in through Authelia was a stub and is removed" | `server.authelia.enable` is set. Remove it; see [Smart cards and web sign-in](sign-in.md) for authentik. |
+| `authentik` or `authentik-worker` fails to start: a credential file is missing | `samba-dc-configure` has not exported the keytab yet, or `authentik.bindPasswordFile` is missing. Check `journalctl -u samba-dc-configure`. |
+| authentik's Kerberos button answers "SPNEGO authentication required" | The browser sent no ticket: run `klist`, and check that the host is in `client.browser.negotiateHosts` and that the browser is enabled with that policy. |
 | `samba-dc` fails before starting, naming a file in `private/tls` | A certificate file is missing, has the wrong mode, or does not match the key. Fix the file, or check `journalctl -u acme-<domain>` for the ACME request. |
 | `samba-dc-provision` fails: "realm and netbiosName cannot change" | The configuration names a different domain from the one in `stateDir`. Restore the original names. |
 | `samba-dc-provision` fails: "sam.ldb exists without ..." | `stateDir` holds a database nixos-samba-dc did not provision. nixos-samba-dc will not provision over it. |

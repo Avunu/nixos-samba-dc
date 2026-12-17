@@ -312,5 +312,75 @@ class LoadConfigTest(unittest.TestCase):
         self.assertIn("nests too deeply", str(raised.exception))
 
 
+def with_pkinit(realm: str = "AD.EXAMPLE.COM", **extra: Any) -> dict[str, Any]:
+    """The declaration with pkinit on, and a certificate file for every user."""
+    data = declaration()
+    data["pkinit"] = {"realm": realm, **extra}
+    for user in data["users"]:
+        user["certificateFile"] = f"/run/secrets/{user['name']}.pem"
+    return data
+
+
+class PkinitConfigTest(unittest.TestCase):
+    def test_pkinit_off_leaves_the_config_without_it(self) -> None:
+        config = parse_config(declaration())
+        self.assertIsNone(config.pkinit)
+        self.assertTrue(all(user.certificate_file is None for user in config.users))
+
+    def test_pkinit_on_carries_the_realm_and_each_certificate(self) -> None:
+        config = parse_config(with_pkinit(revocationList="/run/secrets/crl.pem"))
+        self.assertIsNotNone(config.pkinit)
+        assert config.pkinit is not None
+        self.assertEqual(config.pkinit.realm, "AD.EXAMPLE.COM")
+        self.assertEqual(config.pkinit.revocation_list, "/run/secrets/crl.pem")
+        self.assertEqual(
+            [user.certificate_file for user in config.users],
+            [
+                "/run/secrets/alice.pem",
+                "/run/secrets/bob.pem",
+                "/run/secrets/carol.pem",
+            ],
+        )
+
+    def test_no_revocation_list_is_none(self) -> None:
+        config = parse_config(with_pkinit())
+        assert config.pkinit is not None
+        self.assertIsNone(config.pkinit.revocation_list)
+
+    def test_a_certificate_without_pkinit_is_rejected(self) -> None:
+        def add(data: dict[str, Any]) -> None:
+            data["users"][0]["certificateFile"] = "/run/secrets/alice.pem"
+
+        with self.assertRaisesRegex(ConfigError, "pkinit is not set"):
+            parse_config(mutated(add))
+
+    def test_pkinit_needs_a_certificate_for_every_user(self) -> None:
+        data = with_pkinit()
+        del data["users"][1]["certificateFile"]
+        with self.assertRaisesRegex(ConfigError, "needs a certificateFile"):
+            parse_config(data)
+
+    def test_the_realm_is_required(self) -> None:
+        data = with_pkinit()
+        del data["pkinit"]["realm"]
+        with self.assertRaisesRegex(ConfigError, "pkinit is missing realm"):
+            parse_config(data)
+
+    def test_an_unknown_pkinit_field_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "unknown field kdcKey"):
+            parse_config(with_pkinit(kdcKey="/run/secrets/kdc.key"))
+
+    def test_a_relative_certificate_path_is_rejected(self) -> None:
+        data = with_pkinit()
+        data["users"][0]["certificateFile"] = "alice.pem"
+        with self.assertRaisesRegex(ConfigError, "certificateFile is not valid"):
+            parse_config(data)
+
+    def test_a_path_with_a_comma_is_rejected(self) -> None:
+        data = with_pkinit(revocationList="/run/secrets/a,b.pem")
+        with self.assertRaisesRegex(ConfigError, "revocationList is not valid"):
+            parse_config(data)
+
+
 if __name__ == "__main__":
     unittest.main()

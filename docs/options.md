@@ -1,12 +1,12 @@
 ---
 title: Options
-description: Every services.samba-dc.server option, with its default.
-order: 4
+description: Every option of the server, authentik and client modules, with its default.
+order: 5
 tags: [reference, options]
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
-All options are under `services.samba-dc.server`. Options marked "fixed at provision" are read only when the domain is first created.
+The server's options are under `services.samba-dc.server`; the authentik and client modules' are listed at the end. Options marked "fixed at provision" are read only when the domain is first created.
 
 ## Domain and host
 
@@ -53,9 +53,23 @@ All options are under `services.samba-dc.server`. Options marked "fixed at provi
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `resetRight.scopeDn` | `null` | The OU whose users the bind account may reset. Must lie strictly under the base DN. `null` grants nothing. |
+| `resetRight.scopeDn` | `null` | The OU whose users the bind account may reset. Must lie strictly under the base DN. `null` grants nothing. Must be `null` with `pkinit.enable`: a password set on a smart-card account would reopen password sign-in over LDAP and NTLM, which the Kerberos policy check does not cover (inferred, not tested). |
 | `resetRight.bindAccount` | `"svc-authelia"` | The bind account that holds the right. |
 | `resetRight.bindPasswordFile` | `null` | A file holding the bind account's password. Required when `scopeDn` is set. |
+
+## PKINIT
+
+PKINIT is the smart-card sign-in over Kerberos. With `pkinit.enable` off, none of these options is rendered or checked, and the DC is the same as without them. The realm is `domain.realm`: there is no separate realm option.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `pkinit.enable` | `false` | Sign users in with smart-card certificates. On: the KDC serves PKINIT with the identity below, and each declared user has a certificate and no password, with `UF_SMARTCARD_REQUIRED` set. Needs `caFile`, `kdcCertificate`, `kdcKey`, and `certificateFile` for every user. Needs `resetRight.scopeDn = null`. |
+| `pkinit.caFile` | `null` | The PEM CA certificates that sign the KDC's certificate and the user certificates. A file outside the Nix store and outside `<stateDir>/private/tls`, which the TLS sync rewrites. Read when the DC starts. |
+| `pkinit.kdcCertificate` | `null` | The KDC's certificate: a PEM file outside the Nix store, read when the DC starts. The leaf needs the `id-pkinit-KPKdc` extended key usage (`1.3.6.1.5.2.3.5`), which Heimdal clients refuse without it, and the `id-pkinit-san` name `krbtgt/<REALM>@<REALM>`, which Heimdal clients refuse without it too (MIT clients check neither). A Let's Encrypt certificate carries neither (inferred, not checked against the profile), so the KDC needs its own certificate. The start check refuses a certificate outside its validity period, and checks neither usage nor name. |
+| `pkinit.kdcKey` | `null` | The private key of `kdcCertificate`: an unencrypted RSA key of 2048 bits or more, in PEM, mode `0600`, owned by root, outside the Nix store. RSA is the only identity key type this build accepts (inferred from its ECDSA failure, not confirmed on hardware). |
+| `pkinit.revocationList` | `null` | A PEM certificate revocation list, signed by a certificate in `caFile` and issued by the CA that issues the user certificates. With a list set, the KDC refuses a certificate whose revocation status it cannot determine, so the list must cover each user certificate's issuer. `null` checks no revocation. The KDC reads the list at start, so a new list needs a restart (inferred). |
+
+The start check (`samba-dc-pkinit-check`, run before the DC starts) refuses a missing or empty file, a key that is encrypted, not RSA, under 2048 bits, or not mode `0600`, a key that does not match the certificate, a certificate without `digitalSignature` or the KPKdc usage, a CA certificate used as the KDC's, a certificate that does not chain to `caFile`, an expired certificate, and a revocation list that is not signed by `caFile`. It warns when the KDC's certificate expires within 30 days, and when the revocation list is past its `nextUpdate`.
 
 ## Reconciler
 
@@ -78,6 +92,7 @@ All options are under `services.samba-dc.server`. Options marked "fixed at provi
 | `displayName` | the login | The display name, also written to `gecos`. |
 | `loginShell` | `"/bin/bash"` | The POSIX login shell. |
 | `unixHome` | `"/home/<login>"` | The POSIX home directory. |
+| `certificateFile` | `null` | The user's smart-card certificate: a PEM file outside the Nix store, read by the reconciler on each run. Its UPN must be `<login>@<realm>`, and it needs the clientAuth and smart-card logon extended key usages and an RSA key of 2048 bits or more. Required when `pkinit.enable` is on; must be `null` when it is off. |
 | `disabled` | `false` | Disable the account. |
 
 ## Groups
@@ -90,9 +105,49 @@ All options are under `services.samba-dc.server`. Options marked "fixed at provi
 | `members` | `[ ]` | Declared users in the group. |
 | `description` | the name | The group's description. |
 
-## Not built yet
+## authentik
 
-| Option | Status |
+`authentik.*` prepares the DC for authentik on the same host. `nixosModules.authentik` wires authentik itself: see [Smart cards and web sign-in](sign-in.md).
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `authentik.enable` | `false` | Create authentik's bind and service accounts, and export the `HTTP/<hostName>` keytab on every start of `samba-dc-configure`. Needs `hostName` and `bindPasswordFile`. |
+| `authentik.hostName` | `null` | The name users reach authentik at, such as `auth.example.com`. Browsers ask for a ticket to `HTTP/<hostName>`. |
+| `authentik.bindPasswordFile` | `null` | A file holding the bind account's password, outside the Nix store. |
+| `authentik.bindAccount` | `"svc-authentik"` | The account the LDAP source binds as. It reads the directory and writes nothing. |
+| `authentik.serviceAccount` | `"svc-authentik-http"` | The account that holds `HTTP/<hostName>`: AES keys only, a random password nobody keeps, never expires. |
+| `authentik.keytabFile` | `<stateDir>/private/authentik/http.keytab` | Read only. Where the keytab is written, mode 0600, owned by root. |
+
+The two accounts must differ from each other, from `resetRight.bindAccount` and from every declared user.
+
+## nixosModules.authentik
+
+Under `services.samba-dc.authentik`. Import it with authentik-nix's module and set `services.authentik.enable`.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `ldap.uri` | `ldaps://<hostIp>` | The DC's LDAPS URI for the LDAP source. |
+| `ldap.caFile` | `null` | A CA that authentik checks the DC's LDAPS certificate against. `null` does not check it; the connection stays on this host's own address. |
+| `setDefaultFlow` | `true` | Make the sign-in flow (Kerberos, passkey, or a password for local accounts) the default brand's authentication flow. |
+
+## nixosModules.client
+
+Under `services.samba-dc.client`.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `enable` | `false` | Write `/etc/krb5.conf` for the realm. |
+| `realm` | required | The realm, such as `AD.EXAMPLE.COM`. |
+| `kdcs` | `[ ]` | The KDCs. Empty: found in DNS. |
+| `smartCard.enable` | `false` | Run `pcscd`, install OpenSC, and make the card the default PKINIT identity, so `kinit <login>` asks for its PIN. |
+| `smartCard.caFile` | `null` | The CA that signs the KDC's certificate. Required with `smartCard.enable`. Public, so a store path is fine. |
+| `smartCard.pkcs11Module` | OpenSC's `opensc-pkcs11.so` | The PKCS#11 module that reads the card. |
+| `browser.negotiateHosts` | `[ ]` | Hosts that Firefox and Chromium may send a ticket to, each mapped to the realm in `krb5.conf`. The policy applies where the browser is enabled. |
+
+The client does not join the domain or sign users in to the desktop with the card.
+
+## Removed
+
+| Option | Instead |
 | --- | --- |
-| `authelia.enable` | A stub. Enabling it fails evaluation. |
-| `services.samba-dc.client.enable` (`nixosModules.client`) | A stub. Enabling it fails evaluation. |
+| `authelia.enable` | A stub that never worked. Setting it fails evaluation; use `authentik` with `nixosModules.authentik`. |
