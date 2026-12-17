@@ -21,6 +21,20 @@ let
 
   tlsDir = "${cfg.stateDir}/private/tls";
   ldapiPath = "${cfg.stateDir}/private/ldap_priv/ldapi";
+
+  # A PKINIT file path: absolute, with no comma (the FILE: keystore splits on commas) and no
+  # whitespace (so no value can break the krb5.conf line).
+  pkinitPath = lib.types.strMatching "/[^,[:space:]]+";
+  # Every PKINIT file and user certificate that is set, for the store and tlsDir assertions.
+  pkinitPaths = lib.filter (path: path != null) (
+    [
+      cfg.pkinit.caFile
+      cfg.pkinit.kdcCertificate
+      cfg.pkinit.kdcKey
+      cfg.pkinit.revocationList
+    ]
+    ++ map (user: user.certificateFile) users
+  );
   # The privileged socket. Its path is percent-encoded into the ldapi URL.
   ldapiUrl = "ldapi://" + lib.replaceStrings [ "/" ] [ "%2F" ] ldapiPath;
 
@@ -93,30 +107,48 @@ let
   # The declared directory, in the shape the reconciler reads. Groups
   # and users are in name order, because attribute sets iterate in that order. Membership
   # is declared on the group or on the user; the reconciler takes the union.
+  # The optional keys are emitted only when set, so with PKINIT off the file is unchanged. The realm
+  # is domain.realm, the one realm option: the reconciler checks each certificate's UPN against it.
   reconcileConfig = pkgs.writeText "samba-dc-reconcile.json" (
-    builtins.toJSON {
-      inherit baseDn;
-      groups = lib.mapAttrsToList (name: group: {
-        inherit (group) description gidNumber;
-        inherit name;
-        members = lib.sort (a: b: a < b) (lib.unique group.members);
-      }) cfg.groups;
-      schema = 1;
-      users = lib.mapAttrsToList (name: user: {
-        inherit (user)
-          disabled
-          displayName
-          gidNumber
-          loginShell
-          mail
-          uidNumber
-          unixHome
-          ;
-        inherit name;
-        groups = lib.sort (a: b: a < b) (lib.unique user.groups);
-      }) cfg.users;
-      usersOu = cfg.domain.usersOu;
-    }
+    builtins.toJSON (
+      {
+        inherit baseDn;
+        groups = lib.mapAttrsToList (name: group: {
+          inherit (group) description gidNumber;
+          inherit name;
+          members = lib.sort (a: b: a < b) (lib.unique group.members);
+        }) cfg.groups;
+        schema = 1;
+        users = lib.mapAttrsToList (
+          name: user:
+          {
+            inherit (user)
+              disabled
+              displayName
+              gidNumber
+              loginShell
+              mail
+              uidNumber
+              unixHome
+              ;
+            inherit name;
+            groups = lib.sort (a: b: a < b) (lib.unique user.groups);
+          }
+          // lib.optionalAttrs (user.certificateFile != null) {
+            inherit (user) certificateFile;
+          }
+        ) cfg.users;
+        usersOu = cfg.domain.usersOu;
+      }
+      // lib.optionalAttrs cfg.pkinit.enable {
+        pkinit = {
+          realm = lib.toUpper cfg.domain.realm;
+        }
+        // lib.optionalAttrs (cfg.pkinit.revocationList != null) {
+          revocationList = cfg.pkinit.revocationList;
+        };
+      }
+    )
   );
 
   # What the admin steps need. It names files that hold secrets, and it holds no secret.
@@ -434,6 +466,37 @@ let
     '';
   };
 
+  # The PKINIT files, checked before the DC starts (lib/pkinit-check.sh). A refusal stops the unit,
+  # and a warning does not. Used only when pkinit.enable is on.
+  pkinitCheck = import ../lib/pkinit-check.nix { inherit pkgs; };
+  pkinitCheckCommand = lib.concatStringsSep " " (
+    [
+      "${pkinitCheck}/bin/samba-dc-pkinit-check"
+      cfg.pkinit.kdcCertificate
+      cfg.pkinit.kdcKey
+      cfg.pkinit.caFile
+    ]
+    ++ lib.optional (cfg.pkinit.revocationList != null) cfg.pkinit.revocationList
+  );
+
+  # The KDC reads its PKINIT settings from [kdc] in the file named by KRB5_CONFIG. Setting KRB5_CONFIG
+  # replaces /etc/krb5.conf for the samba process, so this file holds only [kdc]. It holds paths and
+  # no key.
+  pkinitKrb5Conf = pkgs.writeText "krb5-pkinit.conf" (
+    lib.concatStringsSep "\n" (
+      [
+        "[kdc]"
+        "  enable-pkinit = true"
+        "  pkinit_identity = FILE:${cfg.pkinit.kdcCertificate},${cfg.pkinit.kdcKey}"
+        "  pkinit_anchors = FILE:${cfg.pkinit.caFile}"
+      ]
+      ++ lib.optional (
+        cfg.pkinit.revocationList != null
+      ) "  pkinit_revoke = FILE:${cfg.pkinit.revocationList}"
+    )
+    + "\n"
+  );
+
   # The ACME sync: copy the renewed files into private/tls, then reload the
   # certificate in the running DC. Nothing is restarted. cert.pem carries the full chain
   # (the leaf and the intermediates), and ca.pem is the trust store.
@@ -566,6 +629,34 @@ in
           || (config.networking.firewall.backend == "nftables" && config.networking.nftables.enable);
         message = "services.samba-dc.server.firewall.enable needs networking.firewall.backend = \"nftables\" and networking.nftables.enable = true: another setting drops the rule";
       }
+      {
+        assertion =
+          !cfg.pkinit.enable
+          || (cfg.pkinit.kdcCertificate != null && cfg.pkinit.kdcKey != null && cfg.pkinit.caFile != null);
+        message = "services.samba-dc.server.pkinit.enable needs pkinit.kdcCertificate, pkinit.kdcKey and pkinit.caFile";
+      }
+      {
+        assertion = lib.all (path: !lib.hasPrefix "/nix/store/" path) pkinitPaths;
+        message = "services.samba-dc.server.pkinit and users.*.certificateFile must not be in the Nix store, which is world-readable";
+      }
+      {
+        # The ACME sync rewrites key.pem, cert.pem and ca.pem in tlsDir, so no PKINIT file may lie there.
+        assertion = lib.all (path: !lib.hasPrefix "${tlsDir}/" path) pkinitPaths;
+        message = "services.samba-dc.server.pkinit and users.*.certificateFile must not lie under ${tlsDir}, where the TLS sync rewrites the files";
+      }
+      {
+        # A password set on a smart-card account reopens password logon (the reset right sets passwords).
+        assertion = !cfg.pkinit.enable || cfg.resetRight.scopeDn == null;
+        message = "services.samba-dc.server.pkinit.enable needs resetRight.scopeDn = null, because a password set on a smart-card account reopens password logon";
+      }
+      {
+        assertion = !cfg.pkinit.enable || lib.all (user: user.certificateFile != null) users;
+        message = "services.samba-dc.server.pkinit.enable needs users.*.certificateFile for every user, so that no account is left without a credential";
+      }
+      {
+        assertion = cfg.pkinit.enable || lib.all (user: user.certificateFile == null) users;
+        message = "services.samba-dc.server.users.*.certificateFile needs pkinit.enable: with it off, the certificate would be ignored";
+      }
     ];
 
     environment.etc."samba/smb.conf".source = smbConf;
@@ -606,9 +697,20 @@ in
         description = "Samba Active Directory domain controller (nixos-samba-dc)";
         requires = [ "samba-dc-provision.service" ];
         serviceConfig = {
-          Environment = [ "SMB_CONF_PATH=${smbConf}" ];
+          Environment = [
+            "SMB_CONF_PATH=${smbConf}"
+          ]
+          ++ lib.optional cfg.pkinit.enable "KRB5_CONFIG=${pkinitKrb5Conf}";
           ExecStart = "${cfg.package}/sbin/samba --foreground --no-process-group -s ${smbConf}";
-          ExecStartPre = "${tlsCheck}/bin/samba-dc-tls-check ${tlsDir}";
+          # With PKINIT off this is the single string it was before, so the unit is unchanged.
+          ExecStartPre =
+            if cfg.pkinit.enable then
+              [
+                "${tlsCheck}/bin/samba-dc-tls-check ${tlsDir}"
+                pkinitCheckCommand
+              ]
+            else
+              "${tlsCheck}/bin/samba-dc-tls-check ${tlsDir}";
           LimitNOFILE = 16384;
           Restart = "on-abnormal";
           RestartSec = 5;
@@ -806,6 +908,33 @@ in
         type = lib.types.int;
       };
     };
+    pkinit = {
+      caFile = lib.mkOption {
+        default = null;
+        description = "The trust anchors for PKINIT: the PEM CA certificates that sign kdcCertificate and the user certificates. A file outside the Nix store and outside private/tls, where the TLS sync rewrites ca.pem. Read when the DC starts.";
+        type = lib.types.nullOr pkinitPath;
+      };
+      enable = lib.mkOption {
+        default = false;
+        description = "Log on with smart-card certificates over PKINIT. On: the KDC serves PKINIT with the identity below, and every user the module declares logs on with a certificate only (UF_SMARTCARD_REQUIRED), with no password. Off: nothing about PKINIT is rendered or checked, and the DC is unchanged.";
+        type = lib.types.bool;
+      };
+      kdcCertificate = lib.mkOption {
+        default = null;
+        description = "The KDC's certificate: a PEM file outside the Nix store, read when the DC starts. The first certificate is the leaf, and intermediates may follow it. The leaf needs the id-pkinit-KPKdc extended key usage (1.3.6.1.5.2.3.5), which Heimdal clients refuse without, and the id-pkinit-san name krbtgt/<realm>@<realm> (Heimdal clients refuse a certificate without it; MIT clients do not check it). The start check checks neither. A Let's Encrypt certificate is expected not to carry it (inferred, not checked against the Let's Encrypt profile), so the KDC needs a separate certificate. The start check refuses a certificate outside its validity period.";
+        type = lib.types.nullOr pkinitPath;
+      };
+      kdcKey = lib.mkOption {
+        default = null;
+        description = "The private key of kdcCertificate: an unencrypted RSA key of 2048 bits or more, in PEM, mode 0600 and owned by root, outside the Nix store. RSA is the only identity key type this build accepts (inferred from its ECDSA failure; not confirmed on hardware).";
+        type = lib.types.nullOr pkinitPath;
+      };
+      revocationList = lib.mkOption {
+        default = null;
+        description = "A PEM certificate revocation list, signed by a certificate in caFile, and issued by the CA that issues the user certificates. With a list set, the KDC refuses a certificate whose revocation status it cannot determine, so the list must cover each user certificate's issuer. Null checks no revocation. The KDC reads the list when it starts, so a new list needs a restart (inferred).";
+        type = lib.types.nullOr pkinitPath;
+      };
+    };
     reconcile = {
       dryRun = lib.mkOption {
         default = false;
@@ -890,12 +1019,17 @@ in
     };
     users = lib.mkOption {
       default = { };
-      description = "Staff accounts, declared here. Each is created in usersOu, with a generated password that nobody keeps.";
+      description = "Staff accounts, declared here. Each is created in usersOu. Without pkinit.enable, with a generated password that nobody keeps; with it, with a smart-card certificate and no password.";
       type = lib.types.attrsOf (
         lib.types.submodule (
           { name, ... }:
           {
             options = {
+              certificateFile = lib.mkOption {
+                default = null;
+                description = "The user's smart-card certificate: a PEM file outside the Nix store, read by the reconciler on each run. Its UPN must be <login>@<realm>, and it needs the clientAuth and smart-card logon extended key usages and an RSA key of 2048 bits or more. Required when pkinit.enable is on; must be null when it is off.";
+                type = lib.types.nullOr pkinitPath;
+              };
               disabled = lib.mkOption {
                 default = false;
                 description = "A disabled account signs in to nothing.";

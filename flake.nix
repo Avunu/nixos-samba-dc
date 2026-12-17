@@ -71,6 +71,8 @@
             src = self;
           };
           option-order = import ./tests/option-order.nix { inherit pkgs checks; };
+          # samba-dc-pkinit-check over generated files: one case for each refusal, and the warnings.
+          pkinit-check = import ./tests/pkinit-check.nix { inherit pkgs checks; };
           reconciler-unit = import ./tests/reconciler-unit.nix { inherit pkgs checks; };
           shared-config = base.checks.sharedConfig {
             inherit pkgs;
@@ -119,6 +121,10 @@
           # The NixOS evaluation the server module needs: it is Linux only, and a darwin
           # evaluation of the NixOS options fails on packages that do not build there.
           no-secrets = import ./tests/no-secrets.nix { inherit pkgs checks; };
+          # The rendered files with pkinit.enable off equal HEAD's (fixtures/pkinit-off), and the
+          # PKINIT assertions of the module fire (tests/pkinit-assertions.nix).
+          pkinit-assertions = import ./tests/pkinit-assertions.nix { inherit pkgs checks; };
+          pkinit-off = import ./tests/pkinit-off.nix { inherit pkgs checks; };
           # The VM test and the Samba interpreter need the Linux-only Samba build.
           reconciler = import ./tests/reconciler.nix { inherit pkgs checks; };
           # The Samba build's binaries, services, flags and Python names, without a VM. A nixpkgs
@@ -132,6 +138,8 @@
           } "gitleaks dir --no-banner --redact --config .gitleaks.toml .";
           server-firewall = import ./tests/server-firewall.nix { inherit pkgs checks; };
           server-log = import ./tests/server-log.nix { inherit pkgs checks; };
+          # PKINIT with smart-card users: sign-ins, refusals, revocation and the start check.
+          server-pkinit = import ./tests/server-pkinit.nix { inherit pkgs checks; };
           server-vm = import ./tests/server-vm.nix { inherit pkgs checks; };
           # Samba's Python bindings come from the Samba build, which is Linux only.
           ty = import ./tests/ty.nix { inherit pkgs checks; };

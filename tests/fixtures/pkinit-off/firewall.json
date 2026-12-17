@@ -1,0 +1,1 @@
+{"backend":"nftables","extraInputRules":"ip daddr 198.51.100.10 tcp dport { 88, 636 } accept","nftablesEnable":true}

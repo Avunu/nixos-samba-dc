@@ -12,6 +12,7 @@ A Samba Active Directory domain controller, declared as NixOS modules: the domai
 -   **A domain controller**, `nixosModules.server`: Samba 4.25.3 with its internal DNS, provisioned once and bound to one address. Nothing in it names a node, so the state can move with its dataset.
 -   **Declared users and groups**: a reconciler that creates and updates POSIX accounts and groups to match the configuration, and never deletes.
 -   **TLS**: Let's Encrypt over Cloudflare DNS-01, reloaded into the running DC on renewal, or certificate files you supply. The DC refuses to start on a missing or mismatched key.
+-   **Smart-card sign-in (optional)**: PKINIT with declared user certificates, for YubiKeys and other PIV cards. Each user is pinned to one certificate and has no password; the DC checks its PKINIT files before it starts. See [Getting started](docs/getting-started.md#7-sign-in-with-smart-cards-optional).
 -   **Policy as code**: the password and lockout policy, the staff OU, and a narrowly scoped password-reset right for a sign-in service, applied on every start.
 
 ## Quick start
