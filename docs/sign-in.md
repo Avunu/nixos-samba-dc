@@ -2,7 +2,7 @@
 title: Smart cards and web sign-in
 description: Sign users in with a YubiKey or other PIV card, on their machines over Kerberos and on the web through authentik, with no password.
 order: 3
-tags: [pkinit, smart-card, yubikey, authentik, kerberos, spnego, passkeys, sssd, domain-join]
+tags: [pkinit, smart-card, yubikey, authentik, kerberos, spnego, passkeys, sssd, domain-join, oidc]
 updated: 2026-12-17
 ---
 
@@ -88,6 +88,25 @@ services.samba-dc.authentik.ldap = {
 };
 ```
 
+### Apps that sign in through authentik
+
+`services.samba-dc.authentik.oidcApplications` declares the apps that sign their users in through authentik over OpenID Connect. Each gets an OAuth2 provider and an application of the same slug, open to every user:
+
+```nix
+services.samba-dc.authentik.oidcApplications.grafana = {
+  name = "Grafana";
+  redirectUris = [ "https://grafana.example.com/login/generic_oauth" ];
+  secretFile = config.age.secrets.grafana-oidc.path; # the client secret, which the app has too
+};
+```
+
+- The client id is the attribute name, and the redirect URIs are compared exactly.
+- The provider allows the authorization code grant, with or without PKCE, and refresh tokens. authentik issues a refresh token only when the app asks for the `offline_access` scope.
+- The scopes are `openid`, `email`, `profile` and `offline_access`. `profile` carries the user's groups, as `groups`, and its login, as `preferred_username`.
+- The issuer is per application: `https://<authentik>/application/o/<id>/`. The other endpoints are shared: `/application/o/authorize/`, `/application/o/token/` and `/application/o/userinfo/`.
+- Tokens are signed with authentik's self-signed key (RS256).
+- `secretFile` reaches authentik's worker through `LoadCredential`. Leave it `null` for a public client, such as a single-page app or a CLI, which uses PKCE and no secret.
+
 ### Rotating the keytab
 
 The keytab is rewritten on every start of `samba-dc-configure`. Its keys change only if `svc-authentik-http`'s password changes, for example after `samba-tool user setpassword svc-authentik-http --random-password`. After that, restart `samba-dc-configure` and then `authentik`.
@@ -169,7 +188,7 @@ A typed password with a card in the reader counts as a wrong PIN. A YubiKey's PI
 
 ## Tested
 
-- `server-authentik` (VM): the DC exports the keytab with AES keys only, and authentik applies the blueprint. The LDAP source syncs a user, a disabled user (inactive) and a group, and not the Administrator. A user with a ticket from its certificate signs in over SPNEGO. With no ticket the answer is 401, and a principal with no authentik user gets no session.
+- `server-authentik` (VM): the DC exports the keytab with AES keys only, and authentik applies the blueprint. The LDAP source syncs a user, a disabled user (inactive) and a group, and not the Administrator. A user with a ticket from its certificate signs in over SPNEGO. With no ticket the answer is 401, and a principal with no authentik user gets no session. A confidential and a public OIDC application become providers. The SPNEGO-signed-in user runs the authorization code flow with PKCE for the confidential one; the token endpoint takes the secret from its file and refuses a wrong one, and userinfo has the user's login, mail and groups.
 - `client-smartcard` (VM): with SoftHSM standing in for the card, `kinit testuser` with the PIN alone gives a ticket, and a wrong PIN gives none. `/etc/krb5.conf` and Chromium's policy say what they should.
 - `client-join` (VM): the DC grants a declared group the right to add machines. A member joins a machine with the PIN alone. SSSD resolves the user, its group, its home and its shell, and its mapping rule gives the DC's `altSecurityIdentities` value. The user signs in at the console with the card's PIN and gets a home directory and a ticket; a wrong PIN is refused. A scripted greeter speaks greetd's protocol as a graphical one does: greetd relays a secret "PIN" prompt, and the session it starts has a ticket.
 - `authentik-assertions` (evaluation): the module's rules and its unit wiring.
